@@ -11,7 +11,8 @@ import (
 )
 
 // Limiter combines local token buckets with a bounded concurrency semaphore.
-// In V2, Redis Lua replaces the local buckets for multi-replica consistency.
+// This is intentionally self-contained: no Redis or external cache is required
+// for the single-host local runtime; SQLite + in-memory state are sufficient.
 type Limiter struct {
 	rpm  *rate.Limiter
 	tpm  *rate.Limiter

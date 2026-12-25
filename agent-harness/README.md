@@ -7,6 +7,7 @@
 项目内部采用**平级多目录拆分**：`server/` 是 Go 服务端，`clients/` 是前端/客户端，两端通过本机 HTTP + SSE 契约解耦，各自独立演进。
 
 - 全本地运行：`127.0.0.1:8080`，零服务器费用；API Key 只走本机 `server/.env`
+- 零外部缓存中间件：不做 Redis/MQ，限流用 `x/time/rate` + 有界信号量，状态与 trace 用内存态 + SQLite；本地 Docker 仅可选运行 Ollama 等模型服务
 - 服务端全 Go（`server/go.mod` 声明 1.23.2，由 toolchain 自动切换），无 Python 运行依赖；本地 Ollama 3B 与远程 OpenAI 兼容 API 按 `ModelRouter` 分层路由
 - 核心能力：手写 Planner-Executor-Verifier 状态机、MCP 工具契约、上下文工程、三维限流、预算预扣与幂等结算、四重预算熔断、逐步 trace 回放、40 条评测集回归与三档 A/B
 

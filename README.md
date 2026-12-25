@@ -1,7 +1,6 @@
-# StarAgent · AgentHarness Server
+# StarAgent · AgentHarness
 
-分支 `rom/dev/agent-harness-go` 承载 **AgentHarness 的纯 Go 服务端**（运行时与评测平台，个人求职练手项目，网页是第一个 tool adapter）。
-前端/客户端已独立到同级目录 `../clients/`（独立 Git 仓库），两端通过本机 HTTP + SSE 契约解耦。
+分支 `rom/dev/agent-harness-go` 承载 **AgentHarness**：基于 Go 的 Agent 运行时与评测平台（个人求职练手项目，网页是第一个 tool adapter）。
 
 - 全本地运行：`127.0.0.1:8080`，零服务器费用；API Key 只走本机 `.env`
 - 全 Go（go.mod 声明 1.23.2，由 toolchain 自动切换），无 Python 运行依赖；本地 Ollama 3B 与远程 OpenAI 兼容 API 按 `ModelRouter` 分层路由
@@ -23,8 +22,10 @@ internal/agent/      状态机 + 上下文工程 + PolicyGuard
 internal/server/     net/http + SSE 接入层
 eval/                表驱动 EvalRunner 与评测集
 fixtures/            自建测试 H5 页面
+clients/             多端客户端（目录规范见 clients/README.md）
+  pc-extension/       Chrome MV3 侧边栏
+  mobile-webview/     移动端 H5 对话面板（Android WebView 容器）
 docs/                方案文档与落地说明
-../clients/          独立客户端仓库（PC 扩展 + 移动端 H5，不在此 Go 仓内）
 ```
 
 ## 快速开始
@@ -48,7 +49,7 @@ go run ./cmd/server                        # 需本机有 Chromium
 | `POST /tasks/{id}/cancel` | 显式沿 `context` 取消传播；客户端断开 SSE 不会取消任务 |
 
 本地 token 通过 `Authorization: Bearer <token>` 校验；EventSource 支持 `?token=` 查询参数（仅回环监听）。
-PC 侧边栏与移动端面板（位于同级 `../clients/`）均支持下单、实时进度、停止、历史任务与 trace 回看。
+PC 侧边栏与移动端面板均支持下单、实时进度、停止、历史任务与 trace 回看。
 
 ## 三档 A/B 评测
 

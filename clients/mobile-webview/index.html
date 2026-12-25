@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>AgentHarness · 移动端对话面板</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header>
+    <h1>AgentHarness</h1>
+    <span id="status" class="badge">就绪</span>
+  </header>
+
+  <main>
+    <label class="field">
+      <span>本机服务地址</span>
+      <input id="base" type="text" value="http://127.0.0.1:8080" inputmode="url" autocomplete="off">
+    </label>
+    <label class="field">
+      <span>本地 token</span>
+      <input id="token" type="password" placeholder="HARNESS_LOCAL_TOKEN" autocomplete="off">
+    </label>
+    <label class="field">
+      <span>目标网页（可选）</span>
+      <input id="startUrl" type="text" placeholder="https://example.com/form" inputmode="url" autocomplete="off">
+    </label>
+    <label class="field">
+      <span>任务描述</span>
+      <textarea id="instruction" rows="3" placeholder="例如：打开表单并填写姓名，先不要提交"></textarea>
+    </label>
+
+    <div class="actions">
+      <button id="start" class="primary">开始执行</button>
+      <button id="stop" disabled>停止</button>
+      <button id="trace" disabled>查看 trace</button>
+    </div>
+
+    <section class="panel">
+      <div class="panel-title">执行进度（SSE 实时流）</div>
+      <div id="log" class="log"></div>
+    </section>
+
+    <section class="panel" style="margin-top:12px">
+      <div class="panel-title">历史任务（点击回看 trace）</div>
+      <div id="history" class="history"></div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

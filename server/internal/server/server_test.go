@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xingyuOrxiaoli/StarAgent/internal/budget"
 	"github.com/xingyuOrxiaoli/StarAgent/internal/config"
 	"github.com/xingyuOrxiaoli/StarAgent/internal/contract"
 	"github.com/xingyuOrxiaoli/StarAgent/internal/executor"
@@ -193,6 +194,34 @@ func TestTaskStatusHistoryAndIdempotency(t *testing.T) {
 	resp.Body.Close()
 	if len(tr.Steps) != 1 {
 		t.Fatalf("idempotent resubmit must not re-run task, got %d steps", len(tr.Steps))
+	}
+}
+
+func TestUsageEndpoint(t *testing.T) {
+	s := newTestServer(t)
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+
+	body := []byte(`{"task_id":"task-usage","session_id":"s1","instruction":"填写表单"}`)
+	resp := doAuth(t, http.MethodPost, ts.URL+"/tasks", body)
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	waitTaskStatus(t, ts.URL, "task-usage", contract.TaskSucceeded)
+
+	resp = doAuth(t, http.MethodGet, ts.URL+"/tasks/task-usage/usage", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+	var out struct {
+		Used      budget.ChargeResult `json:"used"`
+		Remaining map[string]any      `json:"remaining"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	resp.Body.Close()
+	if len(out.Remaining) != 4 || out.Used.Steps != 1 || out.Used.TokensUsed <= 0 {
+		t.Fatalf("unexpected usage payload: %+v", out)
 	}
 }
 

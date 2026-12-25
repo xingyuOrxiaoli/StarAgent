@@ -59,6 +59,7 @@ go run ./cmd/server                        # 需本机有 Chromium
 | `GET /tasks/{id}` | 单个任务状态与结果 |
 | `GET /tasks/{id}/events` | SSE 流式进度，支持 `Last-Event-ID` 续传；缓冲过期返回 `410` 引导走 trace |
 | `GET /tasks/{id}/trace` | 逐步 trace 回放 |
+| `GET /tasks/{id}/usage` | 预算账本：已用 token/成本/步数、剩余额度与逐步明细 |
 | `POST /tasks/{id}/cancel` | 显式沿 `context` 取消传播；客户端断开 SSE 不会取消任务 |
 
 本地 token 通过 `Authorization: Bearer <token>` 校验；EventSource 支持 `?token=` 查询参数（仅回环监听）。

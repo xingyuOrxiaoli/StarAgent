@@ -30,6 +30,7 @@ AgentHarness 在项目根目录采用 **server/ 与 clients/ 平级分离**：
 | `GET /tasks/{id}` | 单个任务状态与结果 |
 | `GET /tasks/{id}/events` | SSE 订阅 `step / snapshot / result / error`，支持 `Last-Event-ID` 续传；缓冲过期返回 `410` |
 | `GET /tasks/{id}/trace` | 逐步 trace 回放 |
+| `GET /tasks/{id}/usage` | 预算与成本明细（已用 / 剩余额度 / 逐步 token 与费用） |
 | `POST /tasks/{id}/cancel` | 显式停止任务；断开 SSE 不会取消任务，支持多端同时观察 |
 
 鉴权：`Authorization: Bearer <token>`；EventSource 无法设置自定义头，仅在本机回环监听下允许 `?token=`。

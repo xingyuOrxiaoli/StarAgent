@@ -53,10 +53,10 @@ func (l *Ledger) Reserve(taskID string, spec contract.BudgetSpec) error {
 		est = 500
 	}
 	l.tasks[taskID] = &account{
-		Spec:     spec,
-		Reserved: est,
+		Spec:      spec,
+		Reserved:  est,
 		StartedAt: time.Now(),
-		Charged:  map[int]bool{},
+		Charged:   map[int]bool{},
 	}
 	return nil
 }
@@ -109,6 +109,22 @@ func (l *Ledger) Charge(taskID string, stepSeq int, tokensIn, tokensOut int, cos
 		res.Exceeded, res.Reason = true, "MAX_WALL_CLOCK"
 	}
 	return res, nil
+}
+
+// Snapshot returns the current accounting and ceiling for one task without mutating state.
+func (l *Ledger) Snapshot(taskID string) (ChargeResult, contract.BudgetSpec, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	acc, ok := l.tasks[taskID]
+	if !ok {
+		return ChargeResult{}, contract.BudgetSpec{}, false
+	}
+	return ChargeResult{
+		TokensUsed:  acc.TokensUsed,
+		CostCNY:     acc.CostCNY,
+		Steps:       len(acc.Charged),
+		WallClockMS: time.Since(acc.StartedAt).Milliseconds(),
+	}, acc.Spec, true
 }
 
 // Settle releases the unused pre-deduction and returns the final accounting.

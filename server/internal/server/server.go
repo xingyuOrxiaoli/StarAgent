@@ -72,6 +72,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /tasks/{id}", s.withAuth(s.getTask))
 	mux.HandleFunc("GET /tasks/{id}/events", s.withAuth(s.events))
 	mux.HandleFunc("GET /tasks/{id}/trace", s.withAuth(s.trace))
+	mux.HandleFunc("GET /tasks/{id}/usage", s.withAuth(s.usage))
 	mux.HandleFunc("POST /tasks/{id}/cancel", s.withAuth(s.cancel))
 	return mux
 }
@@ -363,6 +364,33 @@ func (s *Server) trace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"task_id": id, "steps": steps})
+}
+
+// usage exposes budget ceilings, settled usage and remaining headroom for one task.
+func (s *Server) usage(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	charge, budgetSpec, ok := s.Ledger.Snapshot(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "unknown task usage")
+		return
+	}
+	remaining := map[string]any{
+		"max_steps":          budgetSpec.MaxSteps - charge.Steps,
+		"max_tokens":         budgetSpec.MaxTokens - charge.TokensUsed,
+		"max_cost_cny":       budgetSpec.MaxCostCNY - charge.CostCNY,
+		"max_wall_clock_sec": budgetSpec.MaxWallClockSec - int(charge.WallClockMS/1000),
+	}
+	var steps []contract.StepTrace
+	if s.Store != nil {
+		steps, _ = s.Store.Steps(id)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"task_id":    id,
+		"used":       charge,
+		"budget":     budgetSpec,
+		"remaining":  remaining,
+		"step_usage": steps,
+	})
 }
 
 func (s *Server) cancel(w http.ResponseWriter, r *http.Request) {

@@ -22,7 +22,9 @@ internal/agent/      状态机 + 上下文工程 + PolicyGuard
 internal/server/     net/http + SSE 接入层
 eval/                表驱动 EvalRunner 与评测集
 fixtures/            自建测试 H5 页面
-clients/pc-extension/ Chrome MV3 侧边栏
+clients/             多端客户端（目录规范见 clients/README.md）
+  pc-extension/       Chrome MV3 侧边栏
+  mobile-webview/     移动端 H5 对话面板（Android WebView 容器）
 docs/                方案文档与落地说明
 ```
 

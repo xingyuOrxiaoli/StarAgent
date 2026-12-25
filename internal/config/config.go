@@ -1,0 +1,169 @@
+// Package config loads local-only configuration from .env and environment variables.
+// Secrets never appear in YAML files or logs.
+package config
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+
+	"github.com/xingyuOrxiaoli/StarAgent/internal/contract"
+	"gopkg.in/yaml.v3"
+)
+
+// Config is the effective runtime configuration.
+type Config struct {
+	Server struct {
+		Addr           string `yaml:"addr"`
+		LocalToken     string `yaml:"-"` // from HARNESS_LOCAL_TOKEN only
+		ReadTimeoutSec int    `yaml:"read_timeout_sec"`
+		WriteTimeoutSec int   `yaml:"write_timeout_sec"`
+	} `yaml:"server"`
+
+	Model struct {
+		Policy string `yaml:"policy"`
+		Remote struct {
+			BaseURL string `yaml:"base_url"`
+			Model   string `yaml:"model"`
+			APIKey  string `yaml:"-"`
+		} `yaml:"remote"`
+		Local struct {
+			BaseURL string `yaml:"base_url"`
+			Model   string `yaml:"model"`
+			APIKey  string `yaml:"-"`
+		} `yaml:"local"`
+	} `yaml:"model"`
+
+	Budget contract.BudgetSpec `yaml:"budget"`
+
+	RateLimit struct {
+		RPM               float64 `yaml:"rpm"`
+		TPM               int     `yaml:"tpm"`
+		MaxConcurrentTasks int    `yaml:"max_concurrent_tasks"`
+	} `yaml:"ratelimit"`
+
+	Storage struct {
+		SQLitePath string `yaml:"sqlite_path"`
+	} `yaml:"storage"`
+}
+
+// Load reads optional .env then optional YAML file, with environment variables taking precedence.
+func Load(yamlPath string) (*Config, error) {
+	_ = LoadDotEnv(".env")
+
+	cfg := &Config{}
+	defaults(cfg)
+
+	if yamlPath != "" {
+		if data, err := os.ReadFile(yamlPath); err == nil {
+			if err := yaml.Unmarshal(data, cfg); err != nil {
+				return nil, fmt.Errorf("parse %s: %w", yamlPath, err)
+			}
+		}
+	}
+
+	// Environment overrides (secrets only ever come from here)
+	overrideEnv(cfg)
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+func defaults(c *Config) {
+	c.Server.Addr = "127.0.0.1:8080"
+	c.Server.ReadTimeoutSec = 30
+	c.Server.WriteTimeoutSec = 3600
+	c.Model.Policy = "hybrid"
+	c.Model.Remote.BaseURL = "https://api.deepseek.com/v1"
+	c.Model.Remote.Model = "deepseek-chat"
+	c.Model.Local.BaseURL = "http://127.0.0.1:11434/v1"
+	c.Model.Local.Model = "qwen2.5:3b-instruct"
+	c.Model.Local.APIKey = "ollama"
+	c.Budget = contract.DefaultBudget()
+	c.RateLimit.RPM = 30
+	c.RateLimit.TPM = 60000
+	c.RateLimit.MaxConcurrentTasks = 4
+	c.Storage.SQLitePath = "./data/harness.db"
+}
+
+func overrideEnv(c *Config) {
+	setStr(&c.Server.Addr, "HARNESS_ADDR")
+	setStr(&c.Server.LocalToken, "HARNESS_LOCAL_TOKEN")
+	setStr(&c.Model.Policy, "MODEL_POLICY")
+	setStr(&c.Model.Remote.BaseURL, "REMOTE_BASE_URL")
+	setStr(&c.Model.Remote.APIKey, "REMOTE_API_KEY")
+	setStr(&c.Model.Remote.Model, "REMOTE_MODEL")
+	setStr(&c.Model.Local.BaseURL, "LOCAL_BASE_URL")
+	setStr(&c.Model.Local.APIKey, "LOCAL_API_KEY")
+	setStr(&c.Model.Local.Model, "LOCAL_MODEL")
+	setStr(&c.Storage.SQLitePath, "HARNESS_SQLITE_PATH")
+	setInt(&c.Budget.MaxSteps, "MAX_STEPS")
+	setInt(&c.Budget.MaxTokens, "MAX_TOKENS")
+	setInt(&c.Budget.MaxWallClockSec, "MAX_WALL_CLOCK_SEC")
+	setInt(&c.RateLimit.TPM, "TPM_LIMIT")
+	setInt(&c.RateLimit.MaxConcurrentTasks, "MAX_CONCURRENT_TASKS")
+	if v := os.Getenv("RPM_LIMIT"); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil {
+			c.RateLimit.RPM = f
+		}
+	}
+}
+
+// Validate enforces local-only binding and a known routing policy.
+func (c *Config) Validate() error {
+	if !strings.HasPrefix(c.Server.Addr, "127.0.0.1:") && !strings.HasPrefix(c.Server.Addr, "localhost:") {
+		return fmt.Errorf("server addr must bind loopback only, got %q", c.Server.Addr)
+	}
+	switch c.Model.Policy {
+	case "remote_only", "local_only", "hybrid":
+	default:
+		return fmt.Errorf("unknown MODEL_POLICY: %q", c.Model.Policy)
+	}
+	if c.Budget.MaxSteps <= 0 || c.Budget.MaxTokens <= 0 || c.Budget.MaxWallClockSec <= 0 {
+		return fmt.Errorf("budget ceilings must be positive")
+	}
+	return nil
+}
+
+// LoadDotEnv parses KEY=VALUE lines without overriding existing env vars.
+func LoadDotEnv(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		v = strings.Trim(strings.TrimSpace(v), `"'`)
+		if _, exists := os.LookupEnv(k); !exists {
+			_ = os.Setenv(k, v)
+		}
+	}
+	return sc.Err()
+}
+
+func setStr(dst *string, key string) {
+	if v := os.Getenv(key); v != "" {
+		*dst = v
+	}
+}
+
+func setInt(dst *int, key string) {
+	if v := os.Getenv(key); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			*dst = n
+		}
+	}
+}

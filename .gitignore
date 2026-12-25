@@ -29,3 +29,15 @@ replay_pid*
 
 **/models/**
 **/data/**
+
+# Go / AgentHarness
+.env
+*.exe
+*.exe~
+*.test
+*.out
+coverage.txt
+/coverage/
+/bin/
+*.prof
+

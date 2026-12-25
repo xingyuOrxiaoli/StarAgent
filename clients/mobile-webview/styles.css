@@ -75,3 +75,16 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .line.error { color: #dc2626; }
 .line.result { color: #15803d; }
 .line.meta { color: var(--muted); }
+
+.history { max-height: 28vh; overflow: auto; padding: 4px 12px; }
+.hist-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+.hist-item:last-child { border-bottom: 0; }
+.hist-id { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hist-status { color: var(--muted); font-size: 12px; flex-shrink: 0; }

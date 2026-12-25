@@ -53,6 +53,7 @@ type sample struct {
 }
 
 type report struct {
+	Mode           string         `json:"mode"`
 	Target         string         `json:"target"`
 	Requests       int            `json:"requests"`
 	Concurrency    int            `json:"concurrency"`
@@ -83,19 +84,34 @@ func main() {
 	maxConcurrent := flag.Int("max-concurrent", 8, "server-side concurrent task ceiling")
 	token := flag.String("token", "bench-token", "local bearer token")
 	target := flag.String("target", "", "external server URL; empty means in-process stub")
+	cluster := flag.Bool("cluster", false, "in-process multi-replica cluster backed by local Redis + PostgreSQL")
+	replicas := flag.Int("replicas", 3, "number of in-process replicas when -cluster is set")
+	prefix := flag.String("prefix", "", "unique task_id prefix; auto-generated when empty")
 	out := flag.String("out", "", "optional JSON report path")
 	timeoutMS := flag.Int("timeout-ms", 10000, "per-task completion timeout")
 	flag.Parse()
 
+	taskPrefix := *prefix
+	if taskPrefix == "" {
+		taskPrefix = fmt.Sprintf("bench-%d-", time.Now().UnixNano())
+	}
+	mode := "single"
 	var cleanup func()
 	url := *target
 	if url == "" {
-		srv, closeFn, err := startInProcess(*token, *rpm, *tpm, *maxConcurrent)
+		var srv *httptest.Server
+		var err error
+		if *cluster {
+			mode = "cluster"
+			srv, cleanup, err = startClusterInProcess(*token, *rpm, *tpm, *maxConcurrent, *replicas, taskPrefix)
+		} else {
+			srv, cleanup, err = startInProcess(*token, *rpm, *tpm, *maxConcurrent)
+		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "start in-process server:", err)
 			os.Exit(1)
 		}
-		url, cleanup = srv.URL, closeFn
+		url = srv.URL
 		defer cleanup()
 	}
 
@@ -114,7 +130,7 @@ func main() {
 		go func() {
 			defer wg.Done()
 			for i := range jobs {
-				samples[i] = runOne(client, url, *token, i, time.Duration(*timeoutMS)*time.Millisecond)
+				samples[i] = runOne(client, url, *token, taskPrefix, i, time.Duration(*timeoutMS)*time.Millisecond)
 			}
 		}()
 	}
@@ -122,9 +138,13 @@ func main() {
 	elapsed := time.Since(started)
 
 	rep := buildReport(url, *requests, *concurrency, *rpm, *tpm, *maxConcurrent, elapsed, samples)
+	rep.Mode = mode
 	rep.RuntimeMetrics = fetchMetrics(client, url, *token)
 	if m, ok := rep.RuntimeMetrics["dependencies"].(map[string]any); ok {
 		rep.ExternalCache, _ = m["external_cache"].(string)
+	}
+	if *cluster {
+		rep.ExternalCache = "redis+postgresql"
 	}
 	if *out != "" {
 		if err := os.MkdirAll(filepath.Dir(*out), 0755); err != nil {
@@ -158,8 +178,8 @@ func startInProcess(token string, rpm float64, tpm, maxConcurrent int) (*httptes
 	return ts, func() { ts.Close(); _ = st.Close() }, nil
 }
 
-func runOne(client *http.Client, url, token string, idx int, timeout time.Duration) sample {
-	id := fmt.Sprintf("bench-%d", idx)
+func runOne(client *http.Client, url, token, prefix string, idx int, timeout time.Duration) sample {
+	id := fmt.Sprintf("%s%d", prefix, idx)
 	start := time.Now()
 	s := sample{TaskID: id}
 
@@ -272,7 +292,7 @@ func fetchMetrics(client *http.Client, url, token string) map[string]any {
 }
 
 func printReport(r report) {
-	fmt.Printf("AgentHarness local bench | target=%s external_cache=%s\n", r.Target, r.ExternalCache)
+	fmt.Printf("AgentHarness local bench | mode=%s target=%s external_cache=%s\n", r.Mode, r.Target, r.ExternalCache)
 	fmt.Printf("config    : requests=%d workers=%d max_concurrent=%d rpm=%.0f tpm=%d\n",
 		r.Requests, r.Concurrency, r.MaxConcurrent, r.RPM, r.TPM)
 	fmt.Printf("result    : succeeded=%d rejected=%d rate_limited=%d timeout=%d success_rate=%.1f%% elapsed=%dms throughput=%.1f req/s\n",

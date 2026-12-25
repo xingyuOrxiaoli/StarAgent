@@ -49,3 +49,5 @@ cluster:
   redis_addr: "127.0.0.1:6379"
   lease_ttl_sec: 30
   renew_interval_sec: 10
+  auto_takeover: true
+  max_attempts: 3

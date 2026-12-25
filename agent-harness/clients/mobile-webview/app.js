@@ -31,6 +31,7 @@
     "SSE 重连中": ["badge-warn", "重连中"],
     "流已结束": ["badge-warn", "流已结束"],
     "连接失败": ["badge-error", "连接失败"],
+    "限流等待": ["badge-warn", "限流等待"],
   };
 
   function setStatus(text) {
@@ -89,10 +90,17 @@
     const resp = await fetch(baseURL() + path, init);
     if (!resp.ok) {
       let msg = "HTTP " + resp.status;
-      try {
-        const body = await resp.json();
-        if (body.error) msg = body.error + (body.code ? " [" + body.code + "]" : "");
-      } catch (_) { /* keep status text */ }
+      let body = null;
+      try { body = await resp.json(); } catch (_) { /* keep status text */ }
+      if (body && body.error) msg = body.error + (body.code ? " [" + body.code + "]" : "");
+      if (resp.status === 429) {
+        const sec = Number(resp.headers.get("Retry-After") || (body && body.retry_after_sec) || 1);
+        const dim = body && body.dimension ? "（" + body.dimension + "）" : "";
+        const err = new Error("服务繁忙，请 " + sec + " 秒后重试" + dim);
+        err.status = 429;
+        err.retryAfter = sec;
+        throw err;
+      }
       throw new Error(msg);
     }
     return resp.json();
@@ -317,9 +325,15 @@
     } catch (err) {
       closeSource();
       el.stop.disabled = true;
-      setStatus("连接失败");
-      append("error", "提交失败: " + err.message, "error");
-      toast("提交失败: " + err.message, true);
+      if (err.status === 429) {
+        setStatus("限流等待");
+        append("error", "限流拒绝 (429): " + err.message + "；任务未入队，可直接重试", "error");
+        toast(err.message, true);
+      } else {
+        setStatus("连接失败");
+        append("error", "提交失败: " + err.message, "error");
+        toast("提交失败: " + err.message, true);
+      }
     } finally {
       el.start.disabled = false;
       el.start.classList.remove("loading");

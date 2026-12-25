@@ -1,0 +1,50 @@
+server:
+  port: 8080
+  tomcat:
+    max-http-form-post-size: 20MB
+    max-swallow-size: 20MB
+
+spring:
+  application:
+    name: spring-ai-rag
+
+  servlet:
+    multipart:
+      max-file-size: 20MB
+      max-request-size: 20MB
+
+  ai:
+    model:
+      # 只启用本地 Embedding；chat 先走 Mock，不接真实大模型
+      embedding: transformers
+      chat: none
+    embedding:
+      transformer:
+        onnx:
+          model-uri: "file:./models/bge-small-zh/model.onnx"
+          model-output-name: last_hidden_state
+        tokenizer:
+          uri: "file:./models/bge-small-zh/tokenizer.json"
+          options:
+            padding: "true"
+            truncation: "true"
+            maxLength: "512"
+        cache:
+          enabled: false
+
+rag:
+  # 检索参数
+  top-k: 5
+  score-threshold: 0.30
+  # 分块参数：bge-small-zh 是 BERT，max_position_embeddings=512，
+  # 中文约 400 字安全，单块硬上限 500 字
+  chunk-size: 400
+  chunk-overlap: 2
+  max-chunk-chars: 500
+  # 内存向量快照
+  vector-file: ./data/simple-vectors.json
+
+logging:
+  level:
+    com.xiaoli.rag: INFO
+    org.springframework.ai: INFO

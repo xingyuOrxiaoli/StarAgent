@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -118,4 +119,124 @@ func TestCreateTaskAndTraceReplay(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatal("trace step not recorded")
+}
+
+func doAuth(t *testing.T, method, url string, body []byte) *http.Response {
+	t.Helper()
+	var req *http.Request
+	if body != nil {
+		req, _ = http.NewRequest(method, url, bytes.NewReader(body))
+	} else {
+		req, _ = http.NewRequest(method, url, nil)
+	}
+	req.Header.Set("Authorization", "Bearer test-token")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp
+}
+
+func waitTaskStatus(t *testing.T, tsURL, id, want string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		resp := doAuth(t, http.MethodGet, tsURL+"/tasks/"+id, nil)
+		var rec contract.TaskRecord
+		_ = json.NewDecoder(resp.Body).Decode(&rec)
+		resp.Body.Close()
+		if rec.Status == want {
+			return
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	t.Fatalf("task %s did not reach status %s", id, want)
+}
+
+func TestTaskStatusHistoryAndIdempotency(t *testing.T) {
+	s := newTestServer(t)
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+
+	body := []byte(`{"task_id":"task-hist","session_id":"s1","instruction":"填写表单"}`)
+	resp := doAuth(t, http.MethodPost, ts.URL+"/tasks", body)
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	waitTaskStatus(t, ts.URL, "task-hist", contract.TaskSucceeded)
+
+	resp = doAuth(t, http.MethodGet, ts.URL+"/tasks?limit=10", nil)
+	var list struct {
+		Tasks []contract.TaskRecord `json:"tasks"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&list)
+	resp.Body.Close()
+	if len(list.Tasks) != 1 || list.Tasks[0].Status != contract.TaskSucceeded {
+		t.Fatalf("unexpected task list: %+v", list.Tasks)
+	}
+
+	resp = doAuth(t, http.MethodPost, ts.URL+"/tasks", body)
+	var replay map[string]string
+	_ = json.NewDecoder(resp.Body).Decode(&replay)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || replay["idempotent"] != "true" {
+		t.Fatalf("expected idempotent replay, got %d %+v", resp.StatusCode, replay)
+	}
+
+	resp = doAuth(t, http.MethodGet, ts.URL+"/tasks/task-hist/trace", nil)
+	var tr struct {
+		Steps []contract.StepTrace `json:"steps"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&tr)
+	resp.Body.Close()
+	if len(tr.Steps) != 1 {
+		t.Fatalf("idempotent resubmit must not re-run task, got %d steps", len(tr.Steps))
+	}
+}
+
+type blockingModel struct{}
+
+func (s *blockingModel) Name() string  { return "blocking" }
+func (s *blockingModel) Route() string { return "remote" }
+func (s *blockingModel) Chat(ctx context.Context, req model.Request) (model.Response, error) {
+	<-ctx.Done()
+	return model.Response{}, ctx.Err()
+}
+
+func TestSubscriberDisconnectDoesNotCancelAndExplicitCancelWorks(t *testing.T) {
+	s := newTestServer(t)
+	s.Router = model.NewRouter(&blockingModel{}, nil, "remote_only", nil)
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+
+	body := []byte(`{"task_id":"task-cancel","session_id":"s1","instruction":"长任务"}`)
+	resp := doAuth(t, http.MethodPost, ts.URL+"/tasks", body)
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	// Two independent subscribers connect and disconnect; neither may cancel the task.
+	for i := 0; i < 2; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/tasks/task-cancel/events", nil)
+		req.Header.Set("Authorization", "Bearer test-token")
+		r, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		r.Body.Close()
+		cancel()
+	}
+	waitTaskStatus(t, ts.URL, "task-cancel", contract.TaskRunning)
+
+	resp = doAuth(t, http.MethodPost, ts.URL+"/tasks/task-cancel/cancel", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on cancel, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	waitTaskStatus(t, ts.URL, "task-cancel", contract.TaskCancelled)
 }

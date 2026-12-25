@@ -1,13 +1,15 @@
 // Package server exposes the AgentHarness runtime over local HTTP + SSE.
-// Only loopback binding is permitted; cancellation propagates through context.Context.
+// Only loopback binding is permitted; cancellation is explicit via POST /tasks/{id}/cancel.
 package server
 
 import (
-	"bufio"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -22,11 +24,17 @@ import (
 	"github.com/xingyuOrxiaoli/StarAgent/internal/store"
 )
 
+// taskRetention bounds how long finished tasks keep their in-memory SSE buffer.
+// After this window the task remains queryable via SQLite /trace and /tasks/{id}.
+const taskRetention = 10 * time.Minute
+
 type runningTask struct {
-	cancel context.CancelFunc
-	mu     sync.Mutex
-	events []agent.Event
-	done   bool
+	cancel      context.CancelFunc
+	mu          sync.Mutex
+	events      []agent.Event
+	done        bool
+	subscribers int
+	finishedAt  time.Time
 }
 
 // Server wires config, budgets, limiters, store and the Agent Loop.
@@ -60,6 +68,8 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.withAuth(s.healthz))
 	mux.HandleFunc("POST /tasks", s.withAuth(s.createTask))
+	mux.HandleFunc("GET /tasks", s.withAuth(s.listTasks))
+	mux.HandleFunc("GET /tasks/{id}", s.withAuth(s.getTask))
 	mux.HandleFunc("GET /tasks/{id}/events", s.withAuth(s.events))
 	mux.HandleFunc("GET /tasks/{id}/trace", s.withAuth(s.trace))
 	mux.HandleFunc("POST /tasks/{id}/cancel", s.withAuth(s.cancel))
@@ -84,11 +94,26 @@ func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// sweepTasks evicts finished SSE buffers past their retention window.
+func (s *Server) sweepTasks() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, rt := range s.tasks {
+		rt.mu.Lock()
+		expired := rt.done && !rt.finishedAt.IsZero() && time.Since(rt.finishedAt) > taskRetention
+		rt.mu.Unlock()
+		if expired {
+			delete(s.tasks, id)
+		}
+	}
+}
+
 func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "service": "AgentHarness"})
 }
 
 func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
+	s.sweepTasks()
 	var req contract.TaskRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid request: "+err.Error())
@@ -108,13 +133,56 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.mu.Lock()
-	if _, exists := s.tasks[req.TaskID]; exists {
+	rt, exists := s.tasks[req.TaskID]
+	s.mu.Unlock()
+	if exists {
+		rt.mu.Lock()
+		done := rt.done
+		rt.mu.Unlock()
+		if !done {
+			writeJSON(w, http.StatusOK, map[string]string{"task_id": req.TaskID, "status": "already_running"})
+			return
+		}
+		if s.Store != nil {
+			if rec, err := s.Store.GetTask(req.TaskID); err == nil {
+				writeJSON(w, http.StatusOK, map[string]string{
+					"task_id": req.TaskID, "status": rec.Status, "result": rec.Result, "idempotent": "true",
+				})
+				return
+			}
+		}
+	}
+
+	// Idempotency across SSE buffer eviction and server restarts: never re-run a persisted task.
+	if s.Store != nil {
+		rec, err := s.Store.GetTask(req.TaskID)
+		if err == nil {
+			writeJSON(w, http.StatusOK, map[string]string{
+				"task_id": req.TaskID, "status": rec.Status, "result": rec.Result, "idempotent": "true",
+			})
+			return
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if err := s.Store.CreateTask(req); err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		_ = s.Store.UpdateTaskStatus(req.TaskID, contract.TaskRunning, "")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	rt = &runningTask{cancel: cancel}
+	s.mu.Lock()
+	// Re-check under lock so two concurrent submits cannot start the same task twice.
+	if _, exists = s.tasks[req.TaskID]; exists {
 		s.mu.Unlock()
+		cancel()
 		writeJSON(w, http.StatusOK, map[string]string{"task_id": req.TaskID, "status": "already_running"})
 		return
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	rt := &runningTask{cancel: cancel}
 	s.tasks[req.TaskID] = rt
 	s.mu.Unlock()
 
@@ -135,14 +203,20 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		_, _ = loop.Run(ctx, req)
 		rt.mu.Lock()
 		rt.done = true
+		rt.finishedAt = time.Now()
 		rt.mu.Unlock()
+		if ctx.Err() != nil && s.Store != nil {
+			_ = s.Store.UpdateTaskStatus(req.TaskID, contract.TaskCancelled, "cancelled by user")
+		}
 	}()
 
 	writeJSON(w, http.StatusAccepted, map[string]string{"task_id": req.TaskID, "status": "accepted"})
 }
 
-// events streams SSE with Last-Event-ID resume support and client-disconnect cancellation.
+// events streams SSE with Last-Event-ID resume support.
+// Disconnecting one subscriber never cancels the task; use POST /tasks/{id}/cancel for that.
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
+	s.sweepTasks()
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeErr(w, http.StatusInternalServerError, "streaming unsupported")
@@ -153,6 +227,12 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	rt, exists := s.tasks[id]
 	s.mu.Unlock()
 	if !exists {
+		if s.Store != nil {
+			if _, err := s.Store.GetTask(id); err == nil {
+				writeErr(w, http.StatusGone, "SSE buffer expired, use /tasks/{id}/trace for replay")
+				return
+			}
+		}
 		writeErr(w, http.StatusNotFound, "unknown task")
 		return
 	}
@@ -164,10 +244,20 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Sscanf(q, "%d", &from)
 	}
 
+	rt.mu.Lock()
+	rt.subscribers++
+	rt.mu.Unlock()
+	defer func() {
+		rt.mu.Lock()
+		rt.subscribers--
+		rt.mu.Unlock()
+	}()
+
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
+	flusher.Flush() // send headers immediately so clients do not wait for the first event
 
 	next := from
 	ticker := time.NewTicker(300 * time.Millisecond)
@@ -193,12 +283,72 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		}
 		select {
 		case <-r.Context().Done():
-			// Client disconnected: stop work that belongs to this one-subscriber task.
-			rt.cancel()
 			return
 		case <-ticker.C:
 		}
 	}
+}
+
+func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
+	if s.Store == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"tasks": []any{}})
+		return
+	}
+	limit := 20
+	if q := r.URL.Query().Get("limit"); q != "" {
+		if n, err := strconv.Atoi(q); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	tasks, err := s.Store.ListTasks(limit)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.mu.Lock()
+	for i := range tasks {
+		if rt, ok := s.tasks[tasks[i].TaskID]; ok {
+			rt.mu.Lock()
+			if !rt.done {
+				tasks[i].Status = contract.TaskRunning
+			}
+			rt.mu.Unlock()
+		}
+	}
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks})
+}
+
+func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	s.mu.Lock()
+	rt, exists := s.tasks[id]
+	s.mu.Unlock()
+	if s.Store == nil {
+		if exists {
+			writeJSON(w, http.StatusOK, map[string]string{"task_id": id, "status": contract.TaskRunning})
+			return
+		}
+		writeErr(w, http.StatusNotFound, "unknown task")
+		return
+	}
+	rec, err := s.Store.GetTask(id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) && exists {
+			writeJSON(w, http.StatusOK, map[string]string{"task_id": id, "status": contract.TaskRunning})
+			return
+		}
+		writeErr(w, http.StatusNotFound, "unknown task")
+		return
+	}
+	if exists {
+		rt.mu.Lock()
+		if !rt.done {
+			rec.Status = contract.TaskRunning
+		}
+		rt.mu.Unlock()
+	}
+	writeJSON(w, http.StatusOK, rec)
 }
 
 func (s *Server) trace(w http.ResponseWriter, r *http.Request) {
@@ -232,7 +382,6 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
-	_ = bufio.NewWriter(w).Flush()
 }
 
 func writeErr(w http.ResponseWriter, status int, msg string) {

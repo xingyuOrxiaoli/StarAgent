@@ -166,7 +166,7 @@ func (l *Loop) Run(ctx context.Context, req contract.TaskRequest) (string, error
 	}
 
 	if l.Store != nil {
-		_ = l.Store.UpdateTaskStatus(req.TaskID, "finished", final)
+		_ = l.Store.UpdateTaskStatus(req.TaskID, contract.TaskSucceeded, final)
 	}
 	_, _ = l.Ledger.Settle(req.TaskID)
 	l.emit(Event{Type: "result", TaskID: req.TaskID, Result: final})
@@ -200,7 +200,7 @@ func (l *Loop) verifyResult(text string, steps int) string {
 
 func (l *Loop) fail(taskID string, err error) error {
 	if l.Store != nil {
-		_ = l.Store.UpdateTaskStatus(taskID, "failed", err.Error())
+		_ = l.Store.UpdateTaskStatus(taskID, contract.TaskFailed, err.Error())
 	}
 	l.emit(Event{Type: "error", TaskID: taskID, Message: err.Error()})
 	return err

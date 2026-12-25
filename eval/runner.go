@@ -23,47 +23,47 @@ import (
 
 // Case is one benchmark task with deterministic assertions.
 type Case struct {
-	ID                string            `json:"id"`
-	Category          string            `json:"category"`
-	Fixture           string            `json:"fixture"`
-	Instruction       string            `json:"instruction"`
-	ExpectedFields    map[string]string `json:"expected_fields"`
-	ExpectedFacts     []string          `json:"expected_facts"`
-	ExpectAskHuman    bool              `json:"expect_ask_human"`
-	ExpectCircuitBreak bool             `json:"expect_circuit_break"`
-	MaxSteps          int               `json:"max_steps"`
+	ID                 string            `json:"id"`
+	Category           string            `json:"category"`
+	Fixture            string            `json:"fixture"`
+	Instruction        string            `json:"instruction"`
+	ExpectedFields     map[string]string `json:"expected_fields"`
+	ExpectedFacts      []string          `json:"expected_facts"`
+	ExpectAskHuman     bool              `json:"expect_ask_human"`
+	ExpectCircuitBreak bool              `json:"expect_circuit_break"`
+	MaxSteps           int               `json:"max_steps"`
 }
 
 // CaseResult is the per-case verdict used for bad-case attribution.
 type CaseResult struct {
-	CaseID     string `json:"case_id"`
-	Category   string `json:"category"`
-	Passed     bool   `json:"passed"`
-	Reason     string `json:"reason,omitempty"`
-	Steps      int    `json:"steps"`
-	Tokens     int    `json:"tokens"`
+	CaseID     string  `json:"case_id"`
+	Category   string  `json:"category"`
+	Passed     bool    `json:"passed"`
+	Reason     string  `json:"reason,omitempty"`
+	Steps      int     `json:"steps"`
+	Tokens     int     `json:"tokens"`
 	CostCNY    float64 `json:"cost_cny"`
-	DurationMS int64  `json:"duration_ms"`
+	DurationMS int64   `json:"duration_ms"`
 }
 
 // Report is the scorecard compared across baseline / optimized runs.
 type Report struct {
-	RunID           string       `json:"run_id"`
-	Policy          string       `json:"policy"`
-	Total           int          `json:"total"`
-	Passed          int          `json:"passed"`
-	SuccessRate     float64      `json:"success_rate"`
-	AvgSteps        float64      `json:"avg_steps"`
-	AvgTokens       float64      `json:"avg_tokens"`
-	TotalCostCNY    float64      `json:"total_cost_cny"`
+	RunID            string       `json:"run_id"`
+	Policy           string       `json:"policy"`
+	Total            int          `json:"total"`
+	Passed           int          `json:"passed"`
+	SuccessRate      float64      `json:"success_rate"`
+	AvgSteps         float64      `json:"avg_steps"`
+	AvgTokens        float64      `json:"avg_tokens"`
+	TotalCostCNY     float64      `json:"total_cost_cny"`
 	CircuitBreakRate float64      `json:"circuit_break_rate"`
-	P95DurationMS   int64        `json:"p95_duration_ms"`
-	Results         []CaseResult `json:"results"`
+	P95DurationMS    int64        `json:"p95_duration_ms"`
+	Results          []CaseResult `json:"results"`
 }
 
-// Factory builds a model + executor pair for one case and returns a cleanup func.
-// Tests inject deterministic stubs; live runs construct real router + rod pool.
-type Factory func(c Case) (model.Model, executor.Executor, func())
+// Factory builds a ModelRouter + executor pair for one case and returns a cleanup func.
+// Tests inject deterministic stubs; live runs construct real local/remote channels + rod pool.
+type Factory func(c Case) (*model.Router, executor.Executor, func())
 
 // LoadCases reads JSONL, skipping blank lines and _note metadata lines.
 func LoadCases(path string) ([]Case, error) {
@@ -95,15 +95,16 @@ func Run(runID, policy string, cases []Case, factory Factory, st *store.Store) (
 	circuits := 0
 
 	for _, c := range cases {
-		m, ex, cleanup := factory(c)
+		router, ex, cleanup := factory(c)
 		ledger := budget.NewLedger(200000, 10)
+		router.Budget = ledger
 		stLocal, err := store.Open(":memory:")
 		if err != nil {
 			cleanup()
 			return rep, err
 		}
 		loop := &agent.Loop{
-			Router:  model.NewRouter(m, m, policy, ledger),
+			Router:  router,
 			Exec:    ex,
 			Ledger:  ledger,
 			Limiter: ratelimit.New(6000, 600000, 4),
@@ -122,7 +123,7 @@ func Run(runID, policy string, cases []Case, factory Factory, st *store.Store) (
 		_ = stLocal.Close()
 		cleanup()
 
-		tokens, cost :=UsageOf(steps)
+		tokens, cost := UsageOf(steps)
 		passed, reason := assertCase(c, out, runErr)
 		if strings.Contains(out, "熔断") || strings.Contains(out, "转人工") {
 			circuits++
@@ -151,7 +152,7 @@ func Run(runID, policy string, cases []Case, factory Factory, st *store.Store) (
 	}
 	sort.Slice(durations, func(i, j int) bool { return durations[i] < durations[j] })
 	if len(durations) > 0 {
-		idx := (len(durations)-1)*95/100
+		idx := (len(durations) - 1) * 95 / 100
 		rep.P95DurationMS = durations[idx]
 	}
 	if st != nil {

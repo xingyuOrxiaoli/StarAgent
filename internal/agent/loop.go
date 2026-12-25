@@ -84,6 +84,10 @@ func (l *Loop) Run(ctx context.Context, req contract.TaskRequest) (string, error
 		stepSeq++
 		diff := cb.ObserveDiff(snap)
 		prompt := cb.Build(req, diff)
+		summary, sumResp := l.summarize(ctx, snap)
+		if summary != "" {
+			prompt += "\n页面关键事实（轻量模型摘要）：" + summary
+		}
 
 		mreq := model.Request{
 			Role: model.RolePlan,
@@ -98,7 +102,11 @@ func (l *Loop) Run(ctx context.Context, req contract.TaskRequest) (string, error
 		if merr != nil {
 			return "", l.fail(req.TaskID, merr)
 		}
-		charge, cerr := l.Ledger.Charge(req.TaskID, stepSeq, resp.TokensIn, resp.TokensOut, resp.CostCNY, resp.Route == "remote")
+		tokensIn := resp.TokensIn + sumResp.TokensIn
+		tokensOut := resp.TokensOut + sumResp.TokensOut
+		costCNY := resp.CostCNY + sumResp.CostCNY
+		remoteUsed := resp.Route == "remote" || sumResp.Route == "remote"
+		charge, cerr := l.Ledger.Charge(req.TaskID, stepSeq, tokensIn, tokensOut, costCNY, remoteUsed)
 		if cerr != nil {
 			return "", l.fail(req.TaskID, cerr)
 		}
@@ -107,7 +115,7 @@ func (l *Loop) Run(ctx context.Context, req contract.TaskRequest) (string, error
 			TaskID: req.TaskID, StepSeq: stepSeq, Phase: "plan",
 			SnapshotDigest: snap.StateHash, Decision: resp.Content,
 			Model: resp.Model, Route: resp.Route,
-			TokensIn: resp.TokensIn, TokensOut: resp.TokensOut, CostCNY: resp.CostCNY,
+			TokensIn: tokensIn, TokensOut: tokensOut, CostCNY: costCNY,
 			DurationMS: time.Since(start).Milliseconds(),
 		}
 		if l.Store != nil {
@@ -188,6 +196,29 @@ func (l *Loop) dispatch(ctx context.Context, req contract.TaskRequest, name stri
 	default:
 		return nil, &contract.ToolError{Class: contract.ErrNonRetryable, Code: "UNKNOWN_TOOL", Message: name}
 	}
+}
+
+// summarize asks the router's lightweight channel (local in hybrid) to compress
+// the visible page text into a few facts. Failure is non-fatal: planning continues.
+func (l *Loop) summarize(ctx context.Context, snap *contract.PageSnapshot) (string, model.Response) {
+	if snap == nil || strings.TrimSpace(snap.VisibleText) == "" {
+		return "", model.Response{}
+	}
+	text := strings.TrimSpace(snap.VisibleText)
+	if len(text) > 1200 {
+		text = text[:1200]
+	}
+	resp, err := l.Router.Chat(ctx, model.Request{
+		Role: model.RoleSummarize,
+		Messages: []model.Message{
+			{Role: "system", Content: "把页面可见文本压缩为不超过5条关键事实，只输出事实，不执行动作。"},
+			{Role: "user", Content: text},
+		},
+	})
+	if err != nil {
+		return "", model.Response{}
+	}
+	return strings.TrimSpace(resp.Content), resp
 }
 
 // verifyResult is the Verifier's rule-based terminal check.

@@ -56,8 +56,9 @@ func TestLoadCasesAndRunScorecard(t *testing.T) {
 		t.Fatalf("expected 40 benchmark cases, got %d", len(cases))
 	}
 	snap := executor.BuildSnapshot(executor.RawPage{URL: "https://example.test"}, "t", "s")
-	factory := func(c Case) (model.Model, executor.Executor, func()) {
-		return &stubModel{result: resultForCase(c)}, &stubExec{snap: snap}, func() {}
+	factory := func(c Case) (*model.Router, executor.Executor, func()) {
+		m := &stubModel{result: resultForCase(c)}
+		return model.NewRouter(m, m, "remote_only", nil), &stubExec{snap: snap}, func() {}
 	}
 	rep, err := Run("test-run", "remote_only", cases, factory, nil)
 	if err != nil {
@@ -68,6 +69,55 @@ func TestLoadCasesAndRunScorecard(t *testing.T) {
 	}
 	if rep.AvgSteps <= 0 || rep.TotalCostCNY <= 0 {
 		t.Fatalf("metrics not computed: %+v", rep)
+	}
+}
+
+type pricedModel struct {
+	result  string
+	route   string
+	costCNY float64
+}
+
+func (p *pricedModel) Name() string  { return p.route + "-stub" }
+func (p *pricedModel) Route() string { return p.route }
+func (p *pricedModel) Chat(ctx context.Context, req model.Request) (model.Response, error) {
+	resp := model.Response{
+		Model: p.Name(), Route: p.route, TokensIn: 100, TokensOut: 40, CostCNY: p.costCNY,
+		ToolCalls: []model.ToolCall{{ID: "c1", Name: "finish", Arguments: `{"result":"` + p.result + `"}`}},
+	}
+	if req.Role == model.RoleSummarize {
+		resp.Content = "页面摘要"
+	}
+	return resp, nil
+}
+
+// Proves the three routing policies actually exercise distinct local/remote channels.
+func TestRouterPolicyAB(t *testing.T) {
+	cases, err := LoadCases("cases.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := executor.BuildSnapshot(executor.RawPage{URL: "https://example.test", VisibleText: "月费：¥39"}, "t", "s")
+	run := func(policy string) Report {
+		factory := func(c Case) (*model.Router, executor.Executor, func()) {
+			local := &pricedModel{result: resultForCase(c), route: "local", costCNY: 0}
+			remote := &pricedModel{result: resultForCase(c), route: "remote", costCNY: 0.002}
+			return model.NewRouter(local, remote, policy, nil), &stubExec{snap: snap}, func() {}
+		}
+		rep, err := Run("ab-"+policy, policy, cases, factory, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rep
+	}
+	localRep := run("local_only")
+	remoteRep := run("remote_only")
+	hybridRep := run("hybrid")
+	if localRep.TotalCostCNY != 0 || remoteRep.TotalCostCNY <= 0 {
+		t.Fatalf("local/remote cost mismatch: local=%v remote=%v", localRep.TotalCostCNY, remoteRep.TotalCostCNY)
+	}
+	if hybridRep.TotalCostCNY <= 0 || hybridRep.TotalCostCNY >= remoteRep.TotalCostCNY {
+		t.Fatalf("hybrid cost should sit between local and remote: hybrid=%v remote=%v", hybridRep.TotalCostCNY, remoteRep.TotalCostCNY)
 	}
 }
 

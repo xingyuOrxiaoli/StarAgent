@@ -19,6 +19,7 @@ import (
 	"github.com/xingyuOrxiaoli/StarAgent/internal/config"
 	"github.com/xingyuOrxiaoli/StarAgent/internal/contract"
 	"github.com/xingyuOrxiaoli/StarAgent/internal/executor"
+	"github.com/xingyuOrxiaoli/StarAgent/internal/logx"
 	"github.com/xingyuOrxiaoli/StarAgent/internal/model"
 	"github.com/xingyuOrxiaoli/StarAgent/internal/ratelimit"
 	"github.com/xingyuOrxiaoli/StarAgent/internal/store"
@@ -49,6 +50,14 @@ type Server struct {
 	mu    sync.Mutex
 	tasks map[string]*runningTask
 	stats runtimeStats
+	Log   *logx.Logger
+}
+
+func (s *Server) logger() *logx.Logger {
+	if s.Log == nil {
+		s.Log = logx.New(nil)
+	}
+	return s.Log
 }
 
 // New constructs the HTTP server with a lazy browser pool if no executor is supplied.
@@ -76,19 +85,18 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /tasks/{id}/trace", s.withAuth(s.trace))
 	mux.HandleFunc("GET /tasks/{id}/usage", s.withAuth(s.usage))
 	mux.HandleFunc("POST /tasks/{id}/cancel", s.withAuth(s.cancel))
-	return mux
+	return s.withRequestID(s.withAccessLog(mux))
 }
 
 func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
-	token := s.Cfg.Server.LocalToken
 	return func(w http.ResponseWriter, r *http.Request) {
-		if token != "" {
+		if s.Cfg.Server.LocalToken != "" {
 			got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 			if got == "" {
 				// EventSource cannot set custom headers; query token is accepted on loopback only.
 				got = r.URL.Query().Get("token")
 			}
-			if got != token {
+			if !s.tokenMatches(got) {
 				writeErr(w, http.StatusUnauthorized, "invalid local token")
 				return
 			}
@@ -117,6 +125,7 @@ func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	s.sweepTasks()
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	var req contract.TaskRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid request: "+err.Error())
@@ -125,11 +134,37 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	if req.TaskID == "" {
 		req.TaskID = fmt.Sprintf("t-%d", time.Now().UnixNano())
 	}
+	if !validateTaskID(req.TaskID) {
+		writeErr(w, http.StatusBadRequest, "invalid task_id: expected 1-64 chars of [A-Za-z0-9._-]")
+		return
+	}
+	if !validateInstruction(req.Instruction) {
+		writeErr(w, http.StatusBadRequest, "instruction must be 1-4000 characters")
+		return
+	}
+	if !validateStartURL(req.StartURL) {
+		writeErr(w, http.StatusBadRequest, "start_url must be http(s) with a host")
+		return
+	}
 	if req.SessionID == "" {
 		req.SessionID = "default"
 	}
 	if req.Budget.MaxSteps <= 0 {
 		req.Budget = s.Cfg.Budget
+	} else {
+		// Never allow a client to escalate beyond the local policy ceilings.
+		if s.Cfg.Budget.MaxSteps > 0 && req.Budget.MaxSteps > s.Cfg.Budget.MaxSteps {
+			req.Budget.MaxSteps = s.Cfg.Budget.MaxSteps
+		}
+		if s.Cfg.Budget.MaxTokens > 0 && req.Budget.MaxTokens > s.Cfg.Budget.MaxTokens {
+			req.Budget.MaxTokens = s.Cfg.Budget.MaxTokens
+		}
+		if s.Cfg.Budget.MaxWallClockSec > 0 && req.Budget.MaxWallClockSec > s.Cfg.Budget.MaxWallClockSec {
+			req.Budget.MaxWallClockSec = s.Cfg.Budget.MaxWallClockSec
+		}
+		if s.Cfg.Budget.MaxCostCNY > 0 && req.Budget.MaxCostCNY > s.Cfg.Budget.MaxCostCNY {
+			req.Budget.MaxCostCNY = s.Cfg.Budget.MaxCostCNY
+		}
 	}
 	if req.CreatedAt.IsZero() {
 		req.CreatedAt = time.Now().UTC()
@@ -423,6 +458,27 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+func errorCode(status int) string {
+	switch status {
+	case http.StatusBadRequest:
+		return "BAD_REQUEST"
+	case http.StatusUnauthorized:
+		return "UNAUTHORIZED"
+	case http.StatusNotFound:
+		return "NOT_FOUND"
+	case http.StatusGone:
+		return "SSE_BUFFER_EXPIRED"
+	case http.StatusServiceUnavailable:
+		return "SERVICE_UNAVAILABLE"
+	default:
+		return "INTERNAL_ERROR"
+	}
+}
+
 func writeErr(w http.ResponseWriter, status int, msg string) {
-	writeJSON(w, status, map[string]string{"error": msg})
+	writeJSON(w, status, map[string]any{
+		"error":      msg,
+		"code":       errorCode(status),
+		"request_id": w.Header().Get("X-Request-ID"),
+	})
 }

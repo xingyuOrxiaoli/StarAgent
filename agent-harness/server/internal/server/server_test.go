@@ -346,3 +346,44 @@ func TestConcurrencyLimitRejectionMarksTaskFailed(t *testing.T) {
 	resp = doAuth(t, http.MethodPost, ts.URL+"/tasks/task-hold/cancel", nil)
 	resp.Body.Close()
 }
+
+func TestEnterpriseRequestGuards(t *testing.T) {
+	s := newTestServer(t)
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+
+	cases := []struct {
+		name string
+		body string
+		code string
+	}{
+		{"invalid task id", `{"task_id":"../escape","instruction":"hello"}`, "BAD_REQUEST"},
+		{"empty instruction", `{"task_id":"ok1","instruction":"   "}`, "BAD_REQUEST"},
+		{"dangerous start_url", `{"task_id":"ok2","instruction":"hello","start_url":"file:///etc/passwd"}`, "BAD_REQUEST"},
+		{"oversized instruction", `{"task_id":"ok3","instruction":"` + string(bytes.Repeat([]byte("a"), 4001)) + `"}`, "BAD_REQUEST"},
+	}
+	for _, tc := range cases {
+		resp := doAuth(t, http.MethodPost, ts.URL+"/tasks", []byte(tc.body))
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest || out["code"] != tc.code {
+			t.Fatalf("%s: expected 400 %s, got %d %+v", tc.name, tc.code, resp.StatusCode, out)
+		}
+		if rid := resp.Header.Get("X-Request-ID"); rid == "" || out["request_id"] != rid {
+			t.Fatalf("%s: missing or mismatched request_id: header=%q body=%v", tc.name, rid, out["request_id"])
+		}
+	}
+
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/healthz?token=secret-should-not-be-logged", nil)
+	req.Header.Set("Authorization", "Bearer test-token")
+	req.Header.Set("X-Request-ID", "custom-trace-01")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.Header.Get("X-Request-ID") != "custom-trace-01" {
+		t.Fatal("custom X-Request-ID not propagated")
+	}
+}

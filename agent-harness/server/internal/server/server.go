@@ -49,9 +49,9 @@ type runningTask struct {
 // Server wires config, budgets, limiters, store and the Agent Loop.
 type Server struct {
 	Cfg     *config.Config
-	Ledger  *budget.Ledger
-	Limiter *ratelimit.Limiter
-	Store   *store.Store
+	Ledger  budget.LedgerStore
+	Limiter ratelimit.Admission
+	Store   store.TaskStore
 	Router  *model.Router
 	Exec    executor.Executor
 
@@ -70,13 +70,13 @@ func (s *Server) logger() *logx.Logger {
 }
 
 // New constructs the HTTP server with a self-contained ledger and logger.
-func New(cfg *config.Config, st *store.Store, router *model.Router, exec executor.Executor) *Server {
+func New(cfg *config.Config, st store.TaskStore, router *model.Router, exec executor.Executor) *Server {
 	return NewWithLedger(cfg, st, router, exec, nil, nil)
 }
 
 // NewWithLedger wires an externally shared ledger and structured logger so the
 // model router and HTTP accounting always reference the same budget instance.
-func NewWithLedger(cfg *config.Config, st *store.Store, router *model.Router, exec executor.Executor, ledger *budget.Ledger, log *logx.Logger) *Server {
+func NewWithLedger(cfg *config.Config, st store.TaskStore, router *model.Router, exec executor.Executor, ledger budget.LedgerStore, log *logx.Logger) *Server {
 	if ledger == nil {
 		ledger = budget.NewLedger(200000, 5.0)
 	}

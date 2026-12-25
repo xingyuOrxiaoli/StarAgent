@@ -5,7 +5,9 @@ package config
 import (
 	"bufio"
 	"fmt"
+	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -60,6 +62,15 @@ type Config struct {
 		Enabled bool   `yaml:"enabled"`
 		Addr    string `yaml:"addr"`
 	} `yaml:"pprof"`
+
+	Cluster struct {
+		Enabled          bool   `yaml:"enabled"`
+		ReplicaID        string `yaml:"replica_id"`
+		RedisAddr        string `yaml:"redis_addr"`
+		PostgresDSN      string `yaml:"-"` // from HARNESS_POSTGRES_DSN only
+		LeaseTTLSec      int    `yaml:"lease_ttl_sec"`
+		RenewIntervalSec int    `yaml:"renew_interval_sec"`
+	} `yaml:"cluster"`
 }
 
 // Load reads optional .env then optional YAML file, with environment variables taking precedence.
@@ -105,6 +116,10 @@ func defaults(c *Config) {
 	c.Ledger.SweepIntervalSec = int(budget.DefaultSweepInterval / time.Second)
 	c.Pprof.Enabled = true
 	c.Pprof.Addr = "127.0.0.1:6060"
+	c.Cluster.Enabled = false
+	c.Cluster.RedisAddr = "127.0.0.1:6379"
+	c.Cluster.LeaseTTLSec = 30
+	c.Cluster.RenewIntervalSec = 10
 }
 
 func overrideEnv(c *Config) {
@@ -123,6 +138,12 @@ func overrideEnv(c *Config) {
 	setInt(&c.Ledger.SweepIntervalSec, "HARNESS_LEDGER_SWEEP_INTERVAL_SEC")
 	setStr(&c.Pprof.Addr, "HARNESS_PPROF_ADDR")
 	setBool(&c.Pprof.Enabled, "HARNESS_PPROF_ENABLED")
+	setBool(&c.Cluster.Enabled, "HARNESS_CLUSTER_ENABLED")
+	setStr(&c.Cluster.ReplicaID, "HARNESS_REPLICA_ID")
+	setStr(&c.Cluster.RedisAddr, "HARNESS_REDIS_ADDR")
+	setStr(&c.Cluster.PostgresDSN, "HARNESS_POSTGRES_DSN")
+	setInt(&c.Cluster.LeaseTTLSec, "HARNESS_LEASE_TTL_SEC")
+	setInt(&c.Cluster.RenewIntervalSec, "HARNESS_LEASE_RENEW_INTERVAL_SEC")
 	setInt(&c.Budget.MaxSteps, "MAX_STEPS")
 	setInt(&c.Budget.MaxTokens, "MAX_TOKENS")
 	setInt(&c.Budget.MaxWallClockSec, "MAX_WALL_CLOCK_SEC")
@@ -135,9 +156,16 @@ func overrideEnv(c *Config) {
 	}
 }
 
+var replicaIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+
 // IsLoopbackAddr reports whether addr binds to a local loopback interface.
 func IsLoopbackAddr(addr string) bool {
 	return strings.HasPrefix(addr, "127.0.0.1:") || strings.HasPrefix(addr, "localhost:")
+}
+
+// IsLoopbackHost reports whether host is a loopback hostname or IPv4 address.
+func IsLoopbackHost(host string) bool {
+	return host == "127.0.0.1" || host == "localhost"
 }
 
 // Validate enforces local-only binding and a known routing policy.
@@ -150,6 +178,21 @@ func (c *Config) Validate() error {
 	}
 	if c.Ledger.TTLSec <= 0 || c.Ledger.MaxTasks <= 0 || c.Ledger.SweepIntervalSec <= 0 {
 		return fmt.Errorf("ledger ttl/max_tasks/sweep_interval must be positive")
+	}
+	if c.Cluster.Enabled {
+		if c.Cluster.ReplicaID == "" || !replicaIDPattern.MatchString(c.Cluster.ReplicaID) {
+			return fmt.Errorf("cluster replica_id must be set and match [A-Za-z0-9._-]")
+		}
+		if !IsLoopbackAddr(c.Cluster.RedisAddr) {
+			return fmt.Errorf("cluster redis_addr must bind loopback only, got %q", c.Cluster.RedisAddr)
+		}
+		u, err := url.Parse(c.Cluster.PostgresDSN)
+		if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || !IsLoopbackHost(u.Hostname()) {
+			return fmt.Errorf("cluster postgres_dsn must use a loopback postgres URL")
+		}
+		if c.Cluster.LeaseTTLSec <= 0 || c.Cluster.RenewIntervalSec <= 0 {
+			return fmt.Errorf("cluster lease_ttl_sec/renew_interval_sec must be positive")
+		}
 	}
 	switch c.Model.Policy {
 	case "remote_only", "local_only", "hybrid":

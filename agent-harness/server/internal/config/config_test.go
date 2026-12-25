@@ -77,3 +77,32 @@ func TestLoadEnvOverridesLedgerAndPprof(t *testing.T) {
 		t.Fatalf("env overrides not applied: ledger=%+v pprof=%+v", c.Ledger, c.Pprof)
 	}
 }
+
+func TestValidateClusterRequiresLoopbackAndReplicaID(t *testing.T) {
+	c := &Config{}
+	defaults(c)
+	if c.Cluster.Enabled {
+		t.Fatal("cluster must be disabled by default")
+	}
+	c.Cluster.Enabled = true
+	c.Cluster.ReplicaID = "replica-1"
+	c.Cluster.PostgresDSN = "postgres://postgres@127.0.0.1:5433/postgres?sslmode=disable"
+	if err := c.Validate(); err != nil {
+		t.Fatalf("valid cluster config rejected: %v", err)
+	}
+
+	c.Cluster.RedisAddr = "192.168.1.10:6379"
+	if err := c.Validate(); err == nil {
+		t.Fatal("expected error for non-loopback redis")
+	}
+	c.Cluster.RedisAddr = "127.0.0.1:6379"
+	c.Cluster.PostgresDSN = "postgres://postgres@db.example.com:5432/postgres"
+	if err := c.Validate(); err == nil {
+		t.Fatal("expected error for non-loopback postgres")
+	}
+	c.Cluster.PostgresDSN = "postgres://postgres@127.0.0.1:5433/postgres?sslmode=disable"
+	c.Cluster.ReplicaID = ""
+	if err := c.Validate(); err == nil {
+		t.Fatal("expected error for empty replica_id")
+	}
+}

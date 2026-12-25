@@ -34,9 +34,9 @@ type Emitter func(Event)
 type Loop struct {
 	Router   *model.Router
 	Exec     executor.Executor
-	Ledger   *budget.Ledger
-	Limiter  *ratelimit.Limiter
-	Store    *store.Store
+	Ledger   budget.LedgerStore
+	Limiter  ratelimit.Admission
+	Store    store.TaskStore
 	Emit     Emitter
 	Admitted bool // true when the HTTP layer already holds a PreAdmit lease
 }

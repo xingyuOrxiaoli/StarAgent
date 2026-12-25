@@ -10,7 +10,7 @@
 - 零外部缓存中间件：不做 Redis/MQ，限流用 `x/time/rate` + 有界信号量，状态与 trace 用内存态 + SQLite；本地 Docker 仅可选运行 Ollama 等模型服务
 - 服务端全 Go（`server/go.mod` 声明 1.23.2，由 toolchain 自动切换），无 Python 运行依赖；本地 Ollama 3B 与远程 OpenAI 兼容 API 按 `ModelRouter` 分层路由
 - 核心能力：手写 Planner-Executor-Verifier 状态机、MCP 工具契约、上下文工程、三维限流、预算预扣与幂等结算、四重预算熔断、逐步 trace 回放、40 条评测集回归与三档 A/B
-- 企业级工程能力：结构化 JSON 日志与 `X-Request-ID` 关联、统一错误码、恒定时间 token 比较、请求体与入参校验、客户端预算提权防护、SSE 缓冲硬上限、优雅关闭、`/healthz?probe=ready` readiness 探针、CI 双端门禁
+- 企业级工程能力：结构化 JSON 日志与 `X-Request-ID` 关联、统一错误码、恒定时间 token 比较、请求体与入参校验、客户端预算提权防护、SSE 缓冲硬上限、`Ledger.tasks` TTL 回收与容量上限、独立回环 `pprof` 剖析、优雅关闭、`/healthz?probe=ready` readiness 探针、CI 双端门禁
 
 ## 目录结构
 
@@ -70,10 +70,22 @@ go run ./cmd/server                        # 需本机有 Chromium
 | `GET /tasks/{id}/events` | SSE 流式进度，支持 `Last-Event-ID` 续传；缓冲过期返回 `410` 引导走 trace |
 | `GET /tasks/{id}/trace` | 逐步 trace 回放 |
 | `GET /tasks/{id}/usage` | 预算账本：已用 token/成本/步数、剩余额度与逐步明细 |
-| `GET /metrics` | 运行时指标：并发/SSE 订阅/`rate_limited` 计数/限流水位/预算消耗/零外部缓存标记 |
+| `GET /metrics` | 运行时指标：并发/SSE 订阅/`rate_limited` 计数/限流水位/预算消耗/账本回收水位/`profiling` 状态/零外部缓存标记 |
 | `POST /tasks/{id}/cancel` | 显式沿 `context` 取消传播；客户端断开 SSE 不会取消任务 |
 
 本地 token 通过 `Authorization: Bearer <token>` 校验；EventSource 支持 `?token=` 查询参数（仅回环监听）。
+
+## 账本 TTL 回收与 pprof 剖析
+
+`Ledger.tasks` 是内存态账本（`/tasks/{id}/usage` 的数据源）：已结算账户默认保留 `600s`，超过 `4096` 个已结算账户时淘汰最旧项；未结算的僵死账户在「TTL + 任务墙钟上限 + 60s 宽限期」后兜底回收。后台 janitor 每 `60s` 扫一次，请求准入与 `/metrics` 也会触发惰性回收；全局远程累计用量不随回收清零，避免绕过远程预算上限。回收后历史任务仍可通过 SQLite 的 `/tasks/{id}`、`/tasks/{id}/trace` 查询。可用 `HARNESS_LEDGER_TTL_SEC` / `HARNESS_LEDGER_MAX_TASKS` / `HARNESS_LEDGER_SWEEP_INTERVAL_SEC` 调整。
+
+`pprof` 默认开在独立回环端口 `127.0.0.1:6060`（不混入主 SSE 端口，配置强制回环校验），可通过 `HARNESS_PPROF_ENABLED=false` 关闭或 `HARNESS_PPROF_ADDR` 改端口；启用 `HARNESS_LOCAL_TOKEN` 时需附带 `?token=` 或 Bearer 头：
+
+```bash
+go tool pprof "http://127.0.0.1:6060/debug/pprof/profile?seconds=30"          # CPU
+go tool pprof "http://127.0.0.1:6060/debug/pprof/heap?gc=1"                   # 堆内存
+curl "http://127.0.0.1:6060/debug/pprof/goroutine?debug=1&token=$HARNESS_LOCAL_TOKEN"
+```
 
 ## 三档 A/B 评测
 

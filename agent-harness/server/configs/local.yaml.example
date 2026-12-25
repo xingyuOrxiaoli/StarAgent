@@ -40,3 +40,12 @@ ledger:
 pprof:
   enabled: true
   addr: "127.0.0.1:6060"
+
+# 跨副本集群模式：默认关闭，单机零 Redis/外部缓存
+# 开启时 HARNESS_POSTGRES_DSN 只从 .env 读取，禁止写入本文件
+cluster:
+  enabled: false
+  replica_id: "replica-1"
+  redis_addr: "127.0.0.1:6379"
+  lease_ttl_sec: 30
+  renew_interval_sec: 10

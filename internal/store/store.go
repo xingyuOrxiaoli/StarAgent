@@ -190,6 +190,13 @@ func (s *Store) Steps(taskID string) ([]contract.StepTrace, error) {
 	return out, rows.Err()
 }
 
+// GetEvalRun returns the raw JSON report for one persisted run.
+func (s *Store) GetEvalRun(runID string) (string, error) {
+	var raw string
+	err := s.db.QueryRow(`SELECT report_json FROM eval_runs WHERE run_id=?`, runID).Scan(&raw)
+	return raw, err
+}
+
 // SaveEvalRun persists one evaluation report for baseline/optimized comparison.
 func (s *Store) SaveEvalRun(runID, policy string, report any) error {
 	b, err := json.Marshal(report)

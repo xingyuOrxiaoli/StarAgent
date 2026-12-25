@@ -71,3 +71,22 @@ func TestGetAndListTasks(t *testing.T) {
 		t.Fatalf("expected 2 distinct recent tasks, got %+v", list)
 	}
 }
+
+func TestSaveAndGetEvalRun(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	if err := s.SaveEvalRun("run-1", "hybrid", map[string]any{"passed": 38}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := s.GetEvalRun("run-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw != `{"passed":38}` {
+		t.Fatalf("unexpected report: %s", raw)
+	}
+}

@@ -1,21 +1,23 @@
 # clients/ · 多端客户端目录
 
-AgentHarness 采用**单仓多端（monorepo）**布局：
+AgentHarness 在项目根目录采用 **server/ 与 clients/ 平级分离**：
 
 ```text
-cmd/server/             Go 服务入口（保持在 module 根，不迁移）
-internal/...            Go 运行时、限流、状态机、执行器（保持在 module 根）
-clients/                ← 所有客户端/前端都放这里
-  pc-extension/         PC Chrome MV3 侧边栏（对话下单 / SSE 进度 / 停止取消）
-  mobile-webview/       移动端 H5 对话面板（Android WebView 容器加载）
-  desktop/              [预留] 桌面壳
+.                       项目根目录
+├── server/             Go 服务端（独立 Go module，含 cmd/ internal/ eval/ fixtures/）
+├── clients/            ← 所有客户端/前端都放这里
+│   ├── pc-extension/   PC Chrome MV3 侧边栏（对话下单 / SSE 进度 / 停止取消）
+│   ├── mobile-webview/ 移动端 H5 对话面板（Android WebView 容器加载）
+│   └── desktop/        [预留] 桌面壳
+├── docs/               方案文档与进度
+└── README.md           总入口
 ```
 
-## 为什么服务端不要整体移动
+## 分离边界
 
-- `cmd/` + `internal/` 是 Go 官方推荐布局，`go.mod` 必须留在仓库根；
-- 再套一层 `server/` 只会把 import 路径变成 `.../server/internal/...`，不增加任何隔离或复用；
-- 客户端统一收敛在 `clients/`，按端一目录，边界已经足够清晰。
+- `server/` 是自包含的 Go module（go.mod 在 `server/` 下），`go test ./...` 在 `server/` 内执行；
+- `clients/` 与 `server/` 平级，不含任何 Go 代码，只通过本机 HTTP + SSE 契约通信；
+- 两端可独立演进：后续若要拆成独立仓库，直接分别推送 `server/` 与 `clients/` 即可，无需再改路径。
 
 ## 统一控制面契约（所有客户端共用）
 

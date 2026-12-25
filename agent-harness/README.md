@@ -1,8 +1,10 @@
-# StarAgent · AgentHarness
+# AgentHarness
 
 分支 `rom/dev/agent-harness-go` 承载 **AgentHarness**：基于 Go 的 Agent 运行时与评测平台（个人求职练手项目，网页是第一个 tool adapter）。
 
-本仓库根目录采用**平级多目录拆分**：`server/` 是 Go 服务端，`clients/` 是前端/客户端，两端通过本机 HTTP + SSE 契约解耦，各自独立演进。
+本目录 `agent-harness/` 是项目的实际根目录，与仓库根 `StarAgent/` 分离：仓库根仅保留 `.gitignore`、`LICENSE`、`README.md`（代码提交 commit 模板），全部代码、文档与客户端均在本目录下。
+
+项目内部采用**平级多目录拆分**：`server/` 是 Go 服务端，`clients/` 是前端/客户端，两端通过本机 HTTP + SSE 契约解耦，各自独立演进。
 
 - 全本地运行：`127.0.0.1:8080`，零服务器费用；API Key 只走本机 `server/.env`
 - 服务端全 Go（`server/go.mod` 声明 1.23.2，由 toolchain 自动切换），无 Python 运行依赖；本地 Ollama 3B 与远程 OpenAI 兼容 API 按 `ModelRouter` 分层路由
@@ -11,44 +13,47 @@
 ## 目录结构
 
 ```text
-.                               项目根目录（本仓库）
-├── README.md                   总入口
-├── docs/                       00-05 方案文档与落地进度
-├── .github/workflows/ci.yml    CI（working-directory: server）
-├── server/                     Go 服务端（独立 Go module）
-│   ├── go.mod / go.sum
-│   ├── .env.example / configs/
-│   ├── cmd/server/             服务入口
-│   ├── cmd/eval/               三档 A/B 评测入口
-│   ├── internal/contract/      三端共享 PageSnapshot / Action JSON Schema
-│   ├── internal/config/        本机配置与 .env 加载
-│   ├── internal/model/         OpenAI 兼容 Client + ModelRouter
-│   ├── internal/budget/        预算预扣与幂等结算
-│   ├── internal/ratelimit/     RPM / TPM / 并发三维限流
-│   ├── internal/store/         SQLite trace 与评测结果
-│   ├── internal/executor/      go-rod/rod 受控浏览器池
-│   ├── internal/tools/         mcp-go 工具层
-│   ├── internal/agent/         状态机 + 上下文工程 + PolicyGuard
-│   ├── internal/server/        net/http + SSE 接入层
-│   ├── eval/                   表驱动 EvalRunner 与 40 条评测集
-│   └── fixtures/               7 个自建测试 H5 页面
-└── clients/                    客户端（与 server/ 平级）
-    ├── README.md               多端目录规范与控制面契约
-    ├── pc-extension/           Chrome MV3 侧边栏
-    └── mobile-webview/         移动端 H5 对话面板（Android WebView 容器）
+StarAgent/                      仓库根（仅 .gitignore / LICENSE / README.md）
+└── agent-harness/              项目根目录（本 README 所在目录）
+    ├── README.md               项目总入口
+    ├── docs/                   00-05 方案文档与落地进度
+    ├── .github/workflows/ci.yml CI 定义（working-directory: agent-harness/server）
+    ├── server/                 Go 服务端（独立 Go module）
+    │   ├── go.mod / go.sum
+    │   ├── .env.example / configs/
+    │   ├── cmd/server/         服务入口
+    │   ├── cmd/eval/           三档 A/B 评测入口
+    │   ├── internal/contract/  三端共享 PageSnapshot / Action JSON Schema
+    │   ├── internal/config/    本机配置与 .env 加载
+    │   ├── internal/model/     OpenAI 兼容 Client + ModelRouter
+    │   ├── internal/budget/    预算预扣与幂等结算
+    │   ├── internal/ratelimit/ RPM / TPM / 并发三维限流
+    │   ├── internal/store/     SQLite trace 与评测结果
+    │   ├── internal/executor/  go-rod/rod 受控浏览器池
+    │   ├── internal/tools/     mcp-go 工具层
+    │   ├── internal/agent/     状态机 + 上下文工程 + PolicyGuard
+    │   ├── internal/server/    net/http + SSE 接入层
+    │   ├── eval/               表驱动 EvalRunner 与 40 条评测集
+    │   └── fixtures/           7 个自建测试 H5 页面
+    └── clients/                客户端（与 server/ 平级）
+        ├── README.md           多端目录规范与控制面契约
+        ├── pc-extension/       Chrome MV3 侧边栏
+        └── mobile-webview/     移动端 H5 对话面板（Android WebView 容器）
 ```
+
+> CI 说明：GitHub Actions 只扫描仓库根 `.github/workflows/`，如需在 GitHub 上自动触发，将 `agent-harness/.github/workflows/ci.yml` 复制到仓库根 `.github/workflows/ci.yml` 即可，`working-directory: agent-harness/server` 已按仓库根解析配置好。
 
 ## 快速开始
 
 ```bash
-cd server
+cd agent-harness/server
 cp .env.example .env                       # 填写 REMOTE_API_KEY
 cp configs/local.yaml.example configs/local.yaml
 go test ./... -count=1                     # 单元 + 评测回归
 go run ./cmd/server                        # 需本机有 Chromium
 ```
 
-客户端联调：Chrome 加载 `clients/pc-extension`，或在浏览器打开 `clients/mobile-webview/index.html`；两端均需填写 `HARNESS_LOCAL_TOKEN`。
+客户端联调：Chrome 加载 `agent-harness/clients/pc-extension`，或在浏览器打开 `agent-harness/clients/mobile-webview/index.html`；两端均需填写 `HARNESS_LOCAL_TOKEN`。
 
 服务端接口（均只监听 `127.0.0.1`）：
 
@@ -66,10 +71,10 @@ go run ./cmd/server                        # 需本机有 Chromium
 
 ## 三档 A/B 评测
 
-40 条全自建本地 fixtures（`form_fill 14 / extract 10 / exception 8 / convergence 8`），规则断言、零外网依赖（在 `server/` 下执行）：
+40 条全自建本地 fixtures（`form_fill 14 / extract 10 / exception 8 / convergence 8`），规则断言、零外网依赖（在 `agent-harness/server/` 下执行）：
 
 ```bash
-cd server
+cd agent-harness/server
 go run ./cmd/eval -stub -policy hybrid -db ""                 # 离线确定性自检
 go run ./cmd/eval -policy remote_only -run-id baseline-remote  # 真实 Chromium + 远程 API
 go run ./cmd/eval -policy local_only  -run-id baseline-local   # 本机 Ollama 3B
@@ -77,15 +82,4 @@ go run ./cmd/eval -policy hybrid      -run-id baseline-hybrid  # 本地摘要 + 
 go run ./cmd/eval -compare baseline-local,baseline-hybrid,baseline-remote
 ```
 
-成绩单写入 `server/data/harness.db`（成功率 / 平均步数 / 平均 token / 成本 / 熔断率 / P95），`-out` 可导出 JSON。
-
-## 代码提交commit模板如下
-
-```text
-[描述]{修改.gitignore文件} 
-[模块变动范围]{SpringAI-RAG}
-[问题编号]{无} 
-[解决方案]{无} 
-[测试建议]{无} 
-[相关链接]{无}
-```
+成绩单写入 `agent-harness/server/data/harness.db`（成功率 / 平均步数 / 平均 token / 成本 / 熔断率 / P95），`-out` 可导出 JSON。

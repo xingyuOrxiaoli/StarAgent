@@ -16,6 +16,7 @@ import (
 	"github.com/xingyuOrxiaoli/StarAgent/internal/contract"
 	"github.com/xingyuOrxiaoli/StarAgent/internal/executor"
 	"github.com/xingyuOrxiaoli/StarAgent/internal/model"
+	"github.com/xingyuOrxiaoli/StarAgent/internal/ratelimit"
 	"github.com/xingyuOrxiaoli/StarAgent/internal/store"
 )
 
@@ -316,4 +317,32 @@ func TestMetricsEndpoint(t *testing.T) {
 	if out.Deps["external_cache"] != "none" || out.Deps["storage"] != "sqlite" {
 		t.Fatalf("unexpected dependency metrics: %+v", out.Deps)
 	}
+}
+
+func TestConcurrencyLimitRejectionMarksTaskFailed(t *testing.T) {
+	s := newTestServer(t)
+	s.Cfg.RateLimit.MaxConcurrentTasks = 1
+	s.Limiter = ratelimit.New(600, 600000, 1)
+	s.Router = model.NewRouter(&blockingModel{}, nil, "remote_only", s.Ledger)
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+
+	resp := doAuth(t, http.MethodPost, ts.URL+"/tasks", []byte(`{"task_id":"task-hold","session_id":"s1","instruction":"占用并发槽"}`))
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	waitTaskStatus(t, ts.URL, "task-hold", contract.TaskRunning)
+
+	// Second task cannot acquire the single concurrency slot and must fail fast,
+	// never leaving the client polling a permanent "running" state.
+	resp = doAuth(t, http.MethodPost, ts.URL+"/tasks", []byte(`{"task_id":"task-reject","session_id":"s1","instruction":"应被限流拒绝"}`))
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	waitTaskStatus(t, ts.URL, "task-reject", contract.TaskFailed)
+
+	resp = doAuth(t, http.MethodPost, ts.URL+"/tasks/task-hold/cancel", nil)
+	resp.Body.Close()
 }

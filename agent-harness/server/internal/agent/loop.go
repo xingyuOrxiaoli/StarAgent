@@ -59,15 +59,15 @@ func (l *Loop) Run(ctx context.Context, req contract.TaskRequest) (string, error
 	}
 	release, err := l.Limiter.AcquireTask(ctx)
 	if err != nil {
-		return "", err
+		return "", l.fail(req.TaskID, err)
 	}
 	defer release()
 	if err := l.Limiter.AllowModelCall(ctx, 1000); err != nil {
-		return "", err
+		return "", l.fail(req.TaskID, err)
 	}
 	if l.Store != nil {
 		if err := l.Store.CreateTask(req); err != nil {
-			return "", err
+			return "", l.fail(req.TaskID, err)
 		}
 	}
 

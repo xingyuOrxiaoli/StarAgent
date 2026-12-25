@@ -23,12 +23,15 @@ clients/                ← 所有客户端/前端都放这里
 
 | 接口 | 用途 |
 |---|---|
-| `POST /tasks` | 提交任务，返回 `task_id`（幂等键） |
-| `GET /tasks/{id}/events` | SSE 订阅 `step / snapshot / result / error`，支持 `Last-Event-ID` 续传 |
+| `POST /tasks` | 提交任务，返回 `task_id`（幂等键）；重复提交返回已完成结果而非重跑 |
+| `GET /tasks?limit=20` | 历史任务列表（含实时 running 状态） |
+| `GET /tasks/{id}` | 单个任务状态与结果 |
+| `GET /tasks/{id}/events` | SSE 订阅 `step / snapshot / result / error`，支持 `Last-Event-ID` 续传；缓冲过期返回 `410` |
 | `GET /tasks/{id}/trace` | 逐步 trace 回放 |
-| `POST /tasks/{id}/cancel` | 停止任务 |
+| `POST /tasks/{id}/cancel` | 显式停止任务；断开 SSE 不会取消任务，支持多端同时观察 |
 
 鉴权：`Authorization: Bearer <token>`；EventSource 无法设置自定义头，仅在本机回环监听下允许 `?token=`。
+token 不写死在前端：PC 端用 `chrome.storage.local`，移动端用 `localStorage` 或 Android WebView 桥接注入。
 
 数据结构以 `internal/contract` 的 `TaskRequest / PageSnapshot / Action / StepTrace` 为准。
 

@@ -41,12 +41,15 @@ go run ./cmd/server                        # 需本机有 Chromium
 
 | 接口 | 说明 |
 |---|---|
-| `POST /tasks` | 提交任务（幂等 `task_id`），返回 `202` |
-| `GET /tasks/{id}/events` | SSE 流式进度，支持 `Last-Event-ID` 续传 |
+| `POST /tasks` | 提交任务（幂等 `task_id`），返回 `202`；已存在返回 `200` 幂等结果 |
+| `GET /tasks?limit=20` | 历史任务列表（叠加内存实时态） |
+| `GET /tasks/{id}` | 单个任务状态与结果 |
+| `GET /tasks/{id}/events` | SSE 流式进度，支持 `Last-Event-ID` 续传；缓冲过期返回 `410` 引导走 trace |
 | `GET /tasks/{id}/trace` | 逐步 trace 回放 |
-| `POST /tasks/{id}/cancel` | 沿 `context` 取消传播 |
+| `POST /tasks/{id}/cancel` | 显式沿 `context` 取消传播；客户端断开 SSE 不会取消任务 |
 
 本地 token 通过 `Authorization: Bearer <token>` 校验；EventSource 支持 `?token=` 查询参数（仅回环监听）。
+PC 侧边栏与移动端面板均支持下单、实时进度、停止、历史任务与 trace 回看。
 
 ## 代码提交commit模板如下
 

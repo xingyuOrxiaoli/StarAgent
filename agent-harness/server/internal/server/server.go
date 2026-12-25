@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -79,7 +80,7 @@ func NewWithLedger(cfg *config.Config, st *store.Store, router *model.Router, ex
 		ledger = budget.NewLedger(200000, 5.0)
 	}
 	if log == nil {
-		log = logx.New(nil)
+		log = logx.New(io.Discard)
 	}
 	return &Server{
 		Cfg:       cfg,

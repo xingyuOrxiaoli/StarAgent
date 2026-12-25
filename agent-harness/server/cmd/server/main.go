@@ -13,6 +13,7 @@ import (
 	"github.com/xingyuOrxiaoli/StarAgent/internal/budget"
 	"github.com/xingyuOrxiaoli/StarAgent/internal/config"
 	"github.com/xingyuOrxiaoli/StarAgent/internal/executor"
+	"github.com/xingyuOrxiaoli/StarAgent/internal/logx"
 	"github.com/xingyuOrxiaoli/StarAgent/internal/model"
 	"github.com/xingyuOrxiaoli/StarAgent/internal/server"
 	"github.com/xingyuOrxiaoli/StarAgent/internal/store"
@@ -43,7 +44,7 @@ func main() {
 	}
 	defer pool.Close()
 
-	srv := server.NewWithLedger(cfg, st, router, pool, ledger, nil)
+	srv := server.NewWithLedger(cfg, st, router, pool, ledger, logx.New(os.Stdout))
 
 	httpSrv := &http.Server{
 		Addr:         cfg.Server.Addr,

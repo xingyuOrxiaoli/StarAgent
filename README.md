@@ -51,6 +51,20 @@ go run ./cmd/server                        # 需本机有 Chromium
 本地 token 通过 `Authorization: Bearer <token>` 校验；EventSource 支持 `?token=` 查询参数（仅回环监听）。
 PC 侧边栏与移动端面板均支持下单、实时进度、停止、历史任务与 trace 回看。
 
+## 三档 A/B 评测
+
+40 条全自建本地 fixtures（`form_fill 14 / extract 10 / exception 8 / convergence 8`），规则断言、零外网依赖：
+
+```bash
+go run ./cmd/eval -stub -policy hybrid -db ""                 # 离线确定性自检
+go run ./cmd/eval -policy remote_only -run-id baseline-remote  # 真实 Chromium + 远程 API
+go run ./cmd/eval -policy local_only  -run-id baseline-local   # 本机 Ollama 3B
+go run ./cmd/eval -policy hybrid      -run-id baseline-hybrid  # 本地摘要 + 远程规划
+go run ./cmd/eval -compare baseline-local,baseline-hybrid,baseline-remote
+```
+
+成绩单写入 SQLite（成功率 / 平均步数 / 平均 token / 成本 / 熔断率 / P95），`-out` 可导出 JSON。
+
 ## 代码提交commit模板如下
 
 ```text

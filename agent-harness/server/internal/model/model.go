@@ -11,12 +11,12 @@ import (
 type Role string
 
 const (
-	RolePlan        Role = "plan"         // Planner: task decomposition & tool selection -> remote
-	RoleVerify      Role = "verify"       // Verifier: terminal assertion -> remote
-	RoleJudge       Role = "judge"        // LLM-as-judge in eval -> remote
-	RoleFieldMatch  Role = "field_match"  // field<->ref matching -> local
-	RoleSummarize   Role = "summarize"    // DOM diff / context summary -> local
-	RoleClassify    Role = "classify"     // failure attribution -> local
+	RolePlan       Role = "plan"        // Planner: task decomposition & tool selection -> remote
+	RoleVerify     Role = "verify"      // Verifier: terminal assertion -> remote
+	RoleJudge      Role = "judge"       // LLM-as-judge in eval -> remote
+	RoleFieldMatch Role = "field_match" // field<->ref matching -> local
+	RoleSummarize  Role = "summarize"   // DOM diff / context summary -> local
+	RoleClassify   Role = "classify"    // failure attribution -> local
 )
 
 // Message is a chat message in OpenAI wire format.
@@ -52,14 +52,14 @@ type Request struct {
 
 // Response carries usage and cost so BudgetLedger can settle accurately.
 type Response struct {
-	Content    string
-	ToolCalls  []ToolCall
-	Model      string
-	Route      string // "remote" | "local"
-	TokensIn   int
-	TokensOut  int
-	CostCNY    float64
-	Degraded   bool
+	Content   string
+	ToolCalls []ToolCall
+	Model     string
+	Route     string // "remote" | "local"
+	TokensIn  int
+	TokensOut int
+	CostCNY   float64
+	Degraded  bool
 }
 
 // Model is the single interface the Agent Loop depends on.

@@ -15,10 +15,10 @@ type BudgetSignal interface {
 // 1) privacy  2) role  3) budget  4) fallback  5) policy switch.
 // Business code only depends on Model; it never knows whether a call is local or remote.
 type Router struct {
-	Local     Model
-	Remote    Model
-	Policy    string // remote_only | local_only | hybrid
-	Budget    BudgetSignal
+	Local  Model
+	Remote Model
+	Policy string // remote_only | local_only | hybrid
+	Budget BudgetSignal
 }
 
 // NewRouter constructs a Router; either channel may be nil for local-only dev.

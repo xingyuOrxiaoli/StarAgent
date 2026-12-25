@@ -15,29 +15,29 @@ import (
 // PageSnapshot is a structured, scrubbed observation of one page state.
 // Only the executor lease holder produces snapshots; other endpoints subscribe to them.
 type PageSnapshot struct {
-	TaskID       string    `json:"task_id"`
-	SessionID    string    `json:"session_id"`
-	URL          string    `json:"url"`
-	Title        string    `json:"title"`
-	Elements     []Element `json:"elements"`
-	VisibleText  string    `json:"visible_text"`
-	StateHash    string    `json:"state_hash"`
-	Truncated    bool      `json:"truncated"`
-	PIIScrubbed  bool      `json:"pii_scrubbed"`
-	CapturedAt   time.Time `json:"captured_at"`
+	TaskID      string    `json:"task_id"`
+	SessionID   string    `json:"session_id"`
+	URL         string    `json:"url"`
+	Title       string    `json:"title"`
+	Elements    []Element `json:"elements"`
+	VisibleText string    `json:"visible_text"`
+	StateHash   string    `json:"state_hash"`
+	Truncated   bool      `json:"truncated"`
+	PIIScrubbed bool      `json:"pii_scrubbed"`
+	CapturedAt  time.Time `json:"captured_at"`
 }
 
 // Element is one interactive or semantic DOM node with a stable ref.
 type Element struct {
-	Ref         string  `json:"ref"`
-	Role        string  `json:"role"`
-	Name        string  `json:"name"`
-	Tag         string  `json:"tag"`
-	Value       string  `json:"value,omitempty"`
-	DOMPath     string  `json:"dom_path"`
-	Interactive bool    `json:"interactive"`
-	Checked     bool    `json:"checked,omitempty"`
-	Rect        *Rect   `json:"rect,omitempty"`
+	Ref         string `json:"ref"`
+	Role        string `json:"role"`
+	Name        string `json:"name"`
+	Tag         string `json:"tag"`
+	Value       string `json:"value,omitempty"`
+	DOMPath     string `json:"dom_path"`
+	Interactive bool   `json:"interactive"`
+	Checked     bool   `json:"checked,omitempty"`
+	Rect        *Rect  `json:"rect,omitempty"`
 }
 
 // Rect is an optional bounding box used only for viewport clipping / fallback.
@@ -122,20 +122,20 @@ type TaskRecord struct {
 
 // StepTrace is the atomic replay unit; (task_id, step_seq) is the idempotency key.
 type StepTrace struct {
-	TaskID         string     `json:"task_id"`
-	StepSeq        int        `json:"step_seq"`
-	Phase          string     `json:"phase"` // plan | act | observe | reflect | finish
-	SnapshotDigest string     `json:"snapshot_digest,omitempty"`
-	Decision       string     `json:"decision,omitempty"`
-	Action         *Action    `json:"action,omitempty"`
-	Model          string     `json:"model,omitempty"`
-	Route          string     `json:"route,omitempty"` // remote | local
-	TokensIn       int        `json:"tokens_in"`
-	TokensOut      int        `json:"tokens_out"`
-	CostCNY        float64    `json:"cost_cny"`
-	DurationMS     int64      `json:"duration_ms"`
-	Error          string     `json:"error,omitempty"`
-	CreatedAt      time.Time  `json:"created_at"`
+	TaskID         string    `json:"task_id"`
+	StepSeq        int       `json:"step_seq"`
+	Phase          string    `json:"phase"` // plan | act | observe | reflect | finish
+	SnapshotDigest string    `json:"snapshot_digest,omitempty"`
+	Decision       string    `json:"decision,omitempty"`
+	Action         *Action   `json:"action,omitempty"`
+	Model          string    `json:"model,omitempty"`
+	Route          string    `json:"route,omitempty"` // remote | local
+	TokensIn       int       `json:"tokens_in"`
+	TokensOut      int       `json:"tokens_out"`
+	CostCNY        float64   `json:"cost_cny"`
+	DurationMS     int64     `json:"duration_ms"`
+	Error          string    `json:"error,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
 }
 
 // ErrorClass drives retry / fallback / human takeover decisions.

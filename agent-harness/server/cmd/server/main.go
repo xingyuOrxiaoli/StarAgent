@@ -35,7 +35,11 @@ func main() {
 	remote.PriceCNYPer1MOut = 2.0
 	local := model.NewOpenAIClient(cfg.Model.Local.BaseURL, cfg.Model.Local.APIKey, cfg.Model.Local.Model, "local")
 
-	ledger := budget.NewLedger(200000, 5.0)
+	ledger := budget.NewLedgerWithPolicy(
+		time.Duration(cfg.Ledger.TTLSec)*time.Second,
+		cfg.Ledger.MaxTasks, 200000, 5.0)
+	ledger.StartJanitor(time.Duration(cfg.Ledger.SweepIntervalSec) * time.Second)
+	defer ledger.Close()
 	router := model.NewRouter(local, remote, cfg.Model.Policy, ledger)
 
 	pool, err := executor.NewPool(1)

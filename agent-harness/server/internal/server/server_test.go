@@ -47,6 +47,8 @@ func newTestServer(t *testing.T) *Server {
 	cfg := &config.Config{}
 	cfg.Server.Addr = "127.0.0.1:8080"
 	cfg.Server.LocalToken = "test-token"
+	cfg.Pprof.Enabled = true
+	cfg.Pprof.Addr = "127.0.0.1:6060"
 	cfg.Budget = contract.DefaultBudget()
 	cfg.RateLimit.RPM, cfg.RateLimit.TPM, cfg.RateLimit.MaxConcurrentTasks = 600, 600000, 4
 	st, err := store.Open(filepath.Join(t.TempDir(), "s.db"))
@@ -303,6 +305,8 @@ func TestMetricsEndpoint(t *testing.T) {
 		Tasks        map[string]any `json:"tasks"`
 		Limits       map[string]any `json:"limits"`
 		RemoteBudget map[string]any `json:"remote_budget"`
+		Ledger       map[string]any `json:"ledger"`
+		Profiling    map[string]any `json:"profiling"`
 		Deps         map[string]any `json:"dependencies"`
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&out)
@@ -318,6 +322,12 @@ func TestMetricsEndpoint(t *testing.T) {
 	}
 	if out.Deps["external_cache"] != "none" || out.Deps["storage"] != "sqlite" {
 		t.Fatalf("unexpected dependency metrics: %+v", out.Deps)
+	}
+	if out.Ledger["ttl_sec"] != float64(600) || out.Ledger["max_tasks"] != float64(4096) {
+		t.Fatalf("unexpected ledger metrics: %+v", out.Ledger)
+	}
+	if out.Profiling["enabled"] != true || out.Profiling["addr"] != "127.0.0.1:6060" {
+		t.Fatalf("unexpected profiling metrics: %+v", out.Profiling)
 	}
 }
 

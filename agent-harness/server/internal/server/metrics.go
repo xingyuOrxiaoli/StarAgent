@@ -3,6 +3,9 @@ package server
 import (
 	"net/http"
 	"sync/atomic"
+	"time"
+
+	"github.com/xingyuOrxiaoli/StarAgent/internal/budget"
 )
 
 // runtimeStats holds lock-free counters for the local runtime.
@@ -52,6 +55,15 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 		storage = "sqlite"
 	}
 
+	ledger := budget.Stats{TTLSec: int(budget.DefaultTaskTTL / time.Second), MaxTasks: budget.DefaultMaxTasks}
+	if s.Ledger != nil {
+		ledger = s.Ledger.Stats()
+	}
+	profiling := map[string]any{"enabled": false, "addr": ""}
+	if s.Cfg != nil {
+		profiling = map[string]any{"enabled": s.Cfg.Pprof.Enabled, "addr": s.Cfg.Pprof.Addr}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"service": "AgentHarness",
 		"status":  "ok",
@@ -78,6 +90,15 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 			"cap_cost_cny":  remoteCapCost,
 			"exhausted":     exhausted,
 		},
+		"ledger": map[string]any{
+			"tasks":           ledger.Tasks,
+			"settled":         ledger.Settled,
+			"reclaimed":       ledger.Reclaimed,
+			"stale_reclaimed": ledger.StaleReclaimed,
+			"ttl_sec":         ledger.TTLSec,
+			"max_tasks":       ledger.MaxTasks,
+		},
+		"profiling": profiling,
 		"dependencies": map[string]any{
 			"storage":        storage,
 			"external_cache": "none",

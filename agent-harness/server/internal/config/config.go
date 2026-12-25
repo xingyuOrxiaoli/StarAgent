@@ -8,7 +8,9 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/xingyuOrxiaoli/StarAgent/internal/budget"
 	"github.com/xingyuOrxiaoli/StarAgent/internal/contract"
 	"gopkg.in/yaml.v3"
 )
@@ -16,10 +18,10 @@ import (
 // Config is the effective runtime configuration.
 type Config struct {
 	Server struct {
-		Addr           string `yaml:"addr"`
-		LocalToken     string `yaml:"-"` // from HARNESS_LOCAL_TOKEN only
-		ReadTimeoutSec int    `yaml:"read_timeout_sec"`
-		WriteTimeoutSec int   `yaml:"write_timeout_sec"`
+		Addr            string `yaml:"addr"`
+		LocalToken      string `yaml:"-"` // from HARNESS_LOCAL_TOKEN only
+		ReadTimeoutSec  int    `yaml:"read_timeout_sec"`
+		WriteTimeoutSec int    `yaml:"write_timeout_sec"`
 	} `yaml:"server"`
 
 	Model struct {
@@ -39,14 +41,25 @@ type Config struct {
 	Budget contract.BudgetSpec `yaml:"budget"`
 
 	RateLimit struct {
-		RPM               float64 `yaml:"rpm"`
-		TPM               int     `yaml:"tpm"`
-		MaxConcurrentTasks int    `yaml:"max_concurrent_tasks"`
+		RPM                float64 `yaml:"rpm"`
+		TPM                int     `yaml:"tpm"`
+		MaxConcurrentTasks int     `yaml:"max_concurrent_tasks"`
 	} `yaml:"ratelimit"`
 
 	Storage struct {
 		SQLitePath string `yaml:"sqlite_path"`
 	} `yaml:"storage"`
+
+	Ledger struct {
+		TTLSec           int `yaml:"ttl_sec"`
+		MaxTasks         int `yaml:"max_tasks"`
+		SweepIntervalSec int `yaml:"sweep_interval_sec"`
+	} `yaml:"ledger"`
+
+	Pprof struct {
+		Enabled bool   `yaml:"enabled"`
+		Addr    string `yaml:"addr"`
+	} `yaml:"pprof"`
 }
 
 // Load reads optional .env then optional YAML file, with environment variables taking precedence.
@@ -87,6 +100,11 @@ func defaults(c *Config) {
 	c.RateLimit.TPM = 60000
 	c.RateLimit.MaxConcurrentTasks = 4
 	c.Storage.SQLitePath = "./data/harness.db"
+	c.Ledger.TTLSec = int(budget.DefaultTaskTTL / time.Second)
+	c.Ledger.MaxTasks = budget.DefaultMaxTasks
+	c.Ledger.SweepIntervalSec = int(budget.DefaultSweepInterval / time.Second)
+	c.Pprof.Enabled = true
+	c.Pprof.Addr = "127.0.0.1:6060"
 }
 
 func overrideEnv(c *Config) {
@@ -100,6 +118,11 @@ func overrideEnv(c *Config) {
 	setStr(&c.Model.Local.APIKey, "LOCAL_API_KEY")
 	setStr(&c.Model.Local.Model, "LOCAL_MODEL")
 	setStr(&c.Storage.SQLitePath, "HARNESS_SQLITE_PATH")
+	setInt(&c.Ledger.TTLSec, "HARNESS_LEDGER_TTL_SEC")
+	setInt(&c.Ledger.MaxTasks, "HARNESS_LEDGER_MAX_TASKS")
+	setInt(&c.Ledger.SweepIntervalSec, "HARNESS_LEDGER_SWEEP_INTERVAL_SEC")
+	setStr(&c.Pprof.Addr, "HARNESS_PPROF_ADDR")
+	setBool(&c.Pprof.Enabled, "HARNESS_PPROF_ENABLED")
 	setInt(&c.Budget.MaxSteps, "MAX_STEPS")
 	setInt(&c.Budget.MaxTokens, "MAX_TOKENS")
 	setInt(&c.Budget.MaxWallClockSec, "MAX_WALL_CLOCK_SEC")
@@ -112,10 +135,21 @@ func overrideEnv(c *Config) {
 	}
 }
 
+// IsLoopbackAddr reports whether addr binds to a local loopback interface.
+func IsLoopbackAddr(addr string) bool {
+	return strings.HasPrefix(addr, "127.0.0.1:") || strings.HasPrefix(addr, "localhost:")
+}
+
 // Validate enforces local-only binding and a known routing policy.
 func (c *Config) Validate() error {
-	if !strings.HasPrefix(c.Server.Addr, "127.0.0.1:") && !strings.HasPrefix(c.Server.Addr, "localhost:") {
+	if !IsLoopbackAddr(c.Server.Addr) {
 		return fmt.Errorf("server addr must bind loopback only, got %q", c.Server.Addr)
+	}
+	if c.Pprof.Enabled && !IsLoopbackAddr(c.Pprof.Addr) {
+		return fmt.Errorf("pprof addr must bind loopback only, got %q", c.Pprof.Addr)
+	}
+	if c.Ledger.TTLSec <= 0 || c.Ledger.MaxTasks <= 0 || c.Ledger.SweepIntervalSec <= 0 {
+		return fmt.Errorf("ledger ttl/max_tasks/sweep_interval must be positive")
 	}
 	switch c.Model.Policy {
 	case "remote_only", "local_only", "hybrid":
@@ -164,6 +198,14 @@ func setInt(dst *int, key string) {
 	if v := os.Getenv(key); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			*dst = n
+		}
+	}
+}
+
+func setBool(dst *bool, key string) {
+	if v := os.Getenv(key); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			*dst = b
 		}
 	}
 }

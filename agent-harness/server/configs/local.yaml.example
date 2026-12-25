@@ -29,3 +29,14 @@ ratelimit:
 
 storage:
   sqlite_path: "./data/harness.db"
+
+# 账本内存态回收：已结算账户保留 ttl_sec 秒，已结算账户上限 max_tasks
+ledger:
+  ttl_sec: 600
+  max_tasks: 4096
+  sweep_interval_sec: 60
+
+# 独立回环 pprof 剖析端口（禁止绑定非回环地址）
+pprof:
+  enabled: true
+  addr: "127.0.0.1:6060"

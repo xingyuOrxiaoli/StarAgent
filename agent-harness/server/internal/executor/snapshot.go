@@ -10,14 +10,14 @@ import (
 
 // RawElement is the un-scrubbed DOM extraction returned by an adapter.
 type RawElement struct {
-	DOMPath     string          `json:"dom_path"`
-	Role        string          `json:"role"`
-	Name        string          `json:"name"`
-	Tag         string          `json:"tag"`
-	Value       string          `json:"value"`
-	Interactive bool            `json:"interactive"`
-	Checked     bool            `json:"checked"`
-	Rect        *contract.Rect  `json:"rect,omitempty"`
+	DOMPath     string         `json:"dom_path"`
+	Role        string         `json:"role"`
+	Name        string         `json:"name"`
+	Tag         string         `json:"tag"`
+	Value       string         `json:"value"`
+	Interactive bool           `json:"interactive"`
+	Checked     bool           `json:"checked"`
+	Rect        *contract.Rect `json:"rect,omitempty"`
 }
 
 // RawPage is the adapter-level extraction before contract normalization.

@@ -80,6 +80,16 @@ func (l *Loop) Run(ctx context.Context, req contract.TaskRequest) (string, error
 
 	guard := NewPolicyGuard()
 	cb := NewContextBuilder(6000)
+	if se, ok := l.Exec.(executor.SessionExecutor); ok {
+		rebound, err := se.BindSession(ctx, req.SessionID, req.StartURL)
+		if err != nil {
+			return "", l.fail(req.TaskID, err)
+		}
+		if rebound {
+			l.emit(Event{Type: "SESSION_REBOUND", TaskID: req.TaskID,
+				Message: "session affinity lost; reopened tab at " + req.StartURL})
+		}
+	}
 	snap, err := l.Exec.Snapshot(ctx, req.TaskID, req.SessionID)
 	if err != nil {
 		return "", l.fail(req.TaskID, err)

@@ -53,6 +53,13 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 	storage := "memory"
 	if s.Store != nil {
 		storage = "sqlite"
+		if s.Cluster != nil {
+			storage = "postgresql"
+		}
+	}
+	executorStats := map[string]any{}
+	if p, ok := s.Exec.(interface{ Stats() map[string]any }); ok {
+		executorStats = p.Stats()
 	}
 
 	ledger := budget.Stats{TTLSec: int(budget.DefaultTaskTTL / time.Second), MaxTasks: budget.DefaultMaxTasks}
@@ -97,7 +104,8 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 			"cap_cost_cny":  remoteCapCost,
 			"exhausted":     exhausted,
 		},
-		"cluster": clusterInfo,
+		"cluster":  clusterInfo,
+		"executor": executorStats,
 		"ledger": map[string]any{
 			"tasks":           ledger.Tasks,
 			"settled":         ledger.Settled,

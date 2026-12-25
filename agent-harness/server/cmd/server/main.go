@@ -61,7 +61,15 @@ func main() {
 	if err != nil {
 		log.Fatalf("start controlled Chromium: %v", err)
 	}
+	pool.ClusterAffinity = cfg.Cluster.Enabled
 	defer pool.Close()
+	go func() {
+		ticker := time.NewTicker(30 * time.Minute)
+		defer ticker.Stop()
+		for range ticker.C {
+			pool.SweepSessions(30 * time.Minute)
+		}
+	}()
 
 	srv := server.NewWithLedger(cfg, st, router, pool, ledger, logx.New(os.Stdout))
 	if limiter != nil {

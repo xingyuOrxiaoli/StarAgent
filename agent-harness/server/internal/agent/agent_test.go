@@ -126,6 +126,52 @@ func TestLoopFinishWithVerifier(t *testing.T) {
 	}
 }
 
+type reboundExecutor struct {
+	stubExecutor
+	rebound bool
+	bound   bool
+}
+
+func (e *reboundExecutor) BindSession(ctx context.Context, sessionID, startURL string) (bool, error) {
+	e.bound = true
+	return e.rebound, nil
+}
+func (e *reboundExecutor) ReleaseSession(sessionID string)    {}
+func (e *reboundExecutor) SessionBound(sessionID string) bool { return e.bound }
+
+func TestLoopEmitsSessionRebound(t *testing.T) {
+	snap := executor.BuildSnapshot(executor.RawPage{URL: "https://example.test"}, "t-rebind", "s1")
+	exec := &reboundExecutor{stubExecutor: stubExecutor{snap: snap}, rebound: true}
+	ledger := budget.NewLedger(100000, 10)
+	var events []Event
+	loop := &Loop{
+		Router: model.NewRouter(&stubModel{calls: []model.ToolCall{{
+			ID: "c1", Name: "finish", Arguments: `{"result":"重绑后完成"}`,
+		}}}, nil, "remote_only", ledger),
+		Exec:    exec,
+		Ledger:  ledger,
+		Limiter: ratelimit.New(600, 600000, 2),
+		Emit:    func(e Event) { events = append(events, e) },
+	}
+	req := contract.TaskRequest{TaskID: "t-rebind", SessionID: "s1", StartURL: "https://example.test",
+		Instruction: "重新绑定会话", Budget: contract.DefaultBudget()}
+	if _, err := loop.Run(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if !exec.bound {
+		t.Fatal("BindSession must be called before observation")
+	}
+	found := false
+	for _, e := range events {
+		if e.Type == "SESSION_REBOUND" && e.TaskID == "t-rebind" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected SESSION_REBOUND event, got %+v", events)
+	}
+}
+
 func contains(s, sub string) bool {
 	return len(s) >= len(sub) && (func() bool {
 		for i := 0; i+len(sub) <= len(s); i++ {

@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/proto"
@@ -56,6 +54,33 @@ type RodDriver struct {
 
 // NewRodDriver wraps an existing rod page.
 func NewRodDriver(page *rod.Page) *RodDriver { return &RodDriver{page: page} }
+
+// Navigate loads startURL on this tab and waits for the load event.
+func (d *RodDriver) Navigate(ctx context.Context, rawURL string) error {
+	url, err := NormalizeURL(rawURL)
+	if err != nil {
+		return err
+	}
+	page := d.page.Context(ctx)
+	if err := page.Navigate(url); err != nil {
+		return fmt.Errorf("navigate: %w", err)
+	}
+	page.WaitLoad()
+	d.last = nil
+	return nil
+}
+
+// EnsureSnapshot initializes the ref table once per bound tab.
+func (d *RodDriver) EnsureSnapshot(ctx context.Context, taskID, sessionID string) error {
+	if d.last != nil {
+		return nil
+	}
+	_, err := d.Snapshot(ctx, taskID, sessionID)
+	return err
+}
+
+// Close releases the underlying tab.
+func (d *RodDriver) Close() error { return d.page.Close() }
 
 func (d *RodDriver) Snapshot(ctx context.Context, taskID, sessionID string) (*contract.PageSnapshot, error) {
 	page := d.page.Context(ctx)
@@ -115,82 +140,26 @@ func (d *RodDriver) Act(ctx context.Context, action contract.Action, taskID, ses
 	return d.Snapshot(ctx, taskID, sessionID)
 }
 
-// Pool is a bounded pool of browser executors with lease semantics.
-// Queue full => fast reject, never unbounded growth.
-type Pool struct {
-	browser *rod.Browser
-	free    chan *RodDriver
-	mu      sync.Mutex
-	closed  bool
-}
-
-// NewPool launches a local headless Chromium and pre-warms size tabs.
+// NewPool launches a local headless Chromium and pre-warms size idle tabs.
 func NewPool(size int) (*Pool, error) {
 	if size <= 0 {
 		size = 1
 	}
-	b := rod.New().MustConnect()
-	p := &Pool{browser: b, free: make(chan *RodDriver, size)}
-	for i := 0; i < size; i++ {
-		page := b.MustPage("")
-		p.free <- NewRodDriver(page)
+	b := rod.New()
+	if err := b.Connect(); err != nil {
+		return nil, fmt.Errorf("connect controlled Chromium: %w", err)
 	}
-	return p, nil
-}
-
-// Take leases one executor until the context expires or Release is called.
-func (p *Pool) Take(ctx context.Context) (*RodDriver, func(), error) {
-	select {
-	case d := <-p.free:
-		return d, func() {
-			p.mu.Lock()
-			closed := p.closed
-			p.mu.Unlock()
-			if !closed {
-				p.free <- d
-			}
-		}, nil
-	case <-ctx.Done():
-		return nil, nil, fmt.Errorf("browser pool acquire: %w", ctx.Err())
-	default:
-		return nil, nil, fmt.Errorf("browser pool exhausted")
-	}
-}
-
-// Close shuts down the browser.
-func (p *Pool) Close() {
-	p.mu.Lock()
-	p.closed = true
-	p.mu.Unlock()
-	_ = p.browser.Close()
-}
-
-// Snapshot implements Executor by leasing a driver for one observation.
-func (p *Pool) Snapshot(ctx context.Context, taskID, sessionID string) (*contract.PageSnapshot, error) {
-	d, release, err := p.Take(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	return d.Snapshot(ctx, taskID, sessionID)
-}
-
-// Act implements Executor by leasing a driver for one action + re-snapshot.
-func (p *Pool) Act(ctx context.Context, action contract.Action, taskID, sessionID string) (*contract.PageSnapshot, error) {
-	d, release, err := p.Take(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	if d.last == nil {
-		if _, err := d.Snapshot(ctx, taskID, sessionID); err != nil {
+	factory := func() (Driver, error) {
+		page, err := b.Page(proto.TargetCreateTarget{})
+		if err != nil {
 			return nil, err
 		}
+		return NewRodDriver(page), nil
 	}
-	return d.Act(ctx, action, taskID, sessionID)
+	return NewPoolWithFactory(size, factory, func() { _ = b.Close() }), nil
 }
 
-var _ Executor = (*Pool)(nil)
+var _ Driver = (*RodDriver)(nil)
 
 // NormalizeURL blocks dangerous schemes before any goto.
 func NormalizeURL(raw string) (string, error) {
@@ -200,5 +169,3 @@ func NormalizeURL(raw string) (string, error) {
 	}
 	return raw, nil
 }
-
-var _ = time.Second

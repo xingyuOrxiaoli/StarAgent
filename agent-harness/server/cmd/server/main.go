@@ -50,6 +50,14 @@ func main() {
 
 	srv := server.NewWithLedger(cfg, st, router, pool, ledger, logx.New(os.Stdout))
 
+	pprofSrv, err := server.StartPprof(cfg, logx.New(os.Stdout))
+	if err != nil {
+		log.Fatalf("start pprof: %v", err)
+	}
+	if pprofSrv != nil {
+		log.Printf("AgentHarness pprof listening on %s", pprofSrv.Addr)
+	}
+
 	httpSrv := &http.Server{
 		Addr:         cfg.Server.Addr,
 		Handler:      srv.Handler(),
@@ -62,6 +70,11 @@ func main() {
 	go func() {
 		<-ctx.Done()
 		srv.Shutdown()
+		if pprofSrv != nil {
+			pprofCtx, pprofCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = pprofSrv.Shutdown(pprofCtx)
+			pprofCancel()
+		}
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = httpSrv.Shutdown(shutdownCtx)

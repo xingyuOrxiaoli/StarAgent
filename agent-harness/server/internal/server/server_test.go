@@ -321,7 +321,7 @@ func TestMetricsEndpoint(t *testing.T) {
 	}
 }
 
-func TestConcurrencyLimitRejectionMarksTaskFailed(t *testing.T) {
+func TestRateLimitFastRejectReturns429(t *testing.T) {
 	s := newTestServer(t)
 	s.Cfg.RateLimit.MaxConcurrentTasks = 1
 	s.Limiter = ratelimit.New(600, 600000, 1)
@@ -336,17 +336,51 @@ func TestConcurrencyLimitRejectionMarksTaskFailed(t *testing.T) {
 	resp.Body.Close()
 	waitTaskStatus(t, ts.URL, "task-hold", contract.TaskRunning)
 
-	// Second task cannot acquire the single concurrency slot and must fail fast,
-	// never leaving the client polling a permanent "running" state.
+	// Second task must be rejected synchronously with 429, never entering SQLite.
+	start := time.Now()
 	resp = doAuth(t, http.MethodPost, ts.URL+"/tasks", []byte(`{"task_id":"task-reject","session_id":"s1","instruction":"应被限流拒绝"}`))
-	if resp.StatusCode != http.StatusAccepted {
-		t.Fatalf("expected 202, got %d", resp.StatusCode)
-	}
+	var out map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&out)
 	resp.Body.Close()
-	waitTaskStatus(t, ts.URL, "task-reject", contract.TaskFailed)
+	elapsed := time.Since(start)
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("expected 429, got %d %+v", resp.StatusCode, out)
+	}
+	if out["code"] != "RATE_LIMITED" || out["dimension"] != "concurrency" || out["request_id"] == "" {
+		t.Fatalf("unexpected rate-limit error body: %+v", out)
+	}
+	if resp.Header.Get("Retry-After") == "" || elapsed > 200*time.Millisecond {
+		t.Fatalf("expected Retry-After header and fast response, got header=%q elapsed=%v", resp.Header.Get("Retry-After"), elapsed)
+	}
 
+	resp = doAuth(t, http.MethodGet, ts.URL+"/tasks/task-reject", nil)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("rejected task must not be persisted, got %d", resp.StatusCode)
+	}
+
+	resp = doAuth(t, http.MethodGet, ts.URL+"/metrics", nil)
+	var metrics struct {
+		Tasks map[string]any `json:"tasks"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&metrics)
+	resp.Body.Close()
+	if metrics.Tasks["rate_limited"] != float64(1) {
+		t.Fatalf("expected rate_limited=1, got %+v", metrics.Tasks)
+	}
+
+	// Release the slot and retry the same task_id: idempotency table stayed clean.
 	resp = doAuth(t, http.MethodPost, ts.URL+"/tasks/task-hold/cancel", nil)
 	resp.Body.Close()
+	waitTaskStatus(t, ts.URL, "task-hold", contract.TaskCancelled)
+
+	s.Router = model.NewRouter(&stubModel{}, nil, "remote_only", s.Ledger)
+	resp = doAuth(t, http.MethodPost, ts.URL+"/tasks", []byte(`{"task_id":"task-reject","session_id":"s1","instruction":"重试"}`))
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected retry to succeed after slot release, got %d", resp.StatusCode)
+	}
+	waitTaskStatus(t, ts.URL, "task-reject", contract.TaskSucceeded)
 }
 
 func TestEnterpriseRequestGuards(t *testing.T) {

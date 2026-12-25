@@ -8,10 +8,11 @@ import (
 // runtimeStats holds lock-free counters for the local runtime.
 // No Redis or external metrics backend is involved.
 type runtimeStats struct {
-	submitted atomic.Int64
-	succeeded atomic.Int64
-	failed    atomic.Int64
-	cancelled atomic.Int64
+	submitted    atomic.Int64
+	succeeded    atomic.Int64
+	failed       atomic.Int64
+	cancelled    atomic.Int64
+	rate_limited atomic.Int64
 }
 
 // metrics exposes a self-contained runtime snapshot for local diagnostics
@@ -62,6 +63,7 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 			"succeeded":    s.stats.succeeded.Load(),
 			"failed":       s.stats.failed.Load(),
 			"cancelled":    s.stats.cancelled.Load(),
+			"rate_limited": s.stats.rate_limited.Load(),
 		},
 		"limits": map[string]any{
 			"rpm":            rpm,

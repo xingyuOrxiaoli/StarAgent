@@ -32,12 +32,13 @@ type Emitter func(Event)
 // Loop is a hand-written Planner-Executor-Verifier state machine.
 // Control flow (cancel, budget, trace, idempotency) stays explicit rather than hidden in a framework.
 type Loop struct {
-	Router  *model.Router
-	Exec    executor.Executor
-	Ledger  *budget.Ledger
-	Limiter *ratelimit.Limiter
-	Store   *store.Store
-	Emit    Emitter
+	Router   *model.Router
+	Exec     executor.Executor
+	Ledger   *budget.Ledger
+	Limiter  *ratelimit.Limiter
+	Store    *store.Store
+	Emit     Emitter
+	Admitted bool // true when the HTTP layer already holds a PreAdmit lease
 }
 
 func (l *Loop) emit(e Event) {
@@ -57,13 +58,12 @@ func (l *Loop) Run(ctx context.Context, req contract.TaskRequest) (string, error
 	if err := l.Ledger.Reserve(req.TaskID, req.Budget); err != nil {
 		return "", err
 	}
-	release, err := l.Limiter.AcquireTask(ctx)
-	if err != nil {
-		return "", l.fail(req.TaskID, err)
-	}
-	defer release()
-	if err := l.Limiter.AllowModelCall(ctx, 1000); err != nil {
-		return "", l.fail(req.TaskID, err)
+	if !l.Admitted {
+		release, admitErr := l.Limiter.PreAdmit(ctx, 1000)
+		if admitErr != nil {
+			return "", l.fail(req.TaskID, admitErr)
+		}
+		defer release()
 	}
 	if l.Store != nil {
 		if err := l.Store.CreateTask(req); err != nil {

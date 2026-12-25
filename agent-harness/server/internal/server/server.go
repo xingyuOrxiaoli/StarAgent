@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -266,20 +267,37 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Fast-fail admission before any state mutation: a rejected task never enters
+	// SQLite or the idempotency table, so clients can retry the same task_id safely.
+	release, admitErr := s.Limiter.PreAdmit(context.Background(), 1000)
+	if admitErr != nil {
+		var rle *ratelimit.RateLimitError
+		if errors.As(admitErr, &rle) {
+			s.stats.rate_limited.Add(1)
+			writeRateLimitErr(w, rle)
+			return
+		}
+		writeErr(w, http.StatusServiceUnavailable, admitErr.Error())
+		return
+	}
+
 	// Idempotency across SSE buffer eviction and server restarts: never re-run a persisted task.
 	if s.Store != nil {
 		rec, err := s.Store.GetTask(req.TaskID)
 		if err == nil {
+			release()
 			writeJSON(w, http.StatusOK, map[string]string{
 				"task_id": req.TaskID, "status": rec.Status, "result": rec.Result, "idempotent": "true",
 			})
 			return
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
+			release()
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 		if err := s.Store.CreateTask(req); err != nil {
+			release()
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -292,6 +310,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	// Re-check under lock so two concurrent submits cannot start the same task twice.
 	if _, exists = s.tasks[req.TaskID]; exists {
 		s.mu.Unlock()
+		release()
 		cancel()
 		writeJSON(w, http.StatusOK, map[string]string{"task_id": req.TaskID, "status": "already_running"})
 		return
@@ -300,14 +319,16 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 
 	loop := &agent.Loop{
-		Router:  s.Router,
-		Exec:    s.Exec,
-		Ledger:  s.Ledger,
-		Limiter: s.Limiter,
-		Store:   s.Store,
-		Emit:    func(e agent.Event) { s.emit(rt, req.TaskID, e) },
+		Router:   s.Router,
+		Exec:     s.Exec,
+		Ledger:   s.Ledger,
+		Limiter:  s.Limiter,
+		Store:    s.Store,
+		Admitted: true,
+		Emit:     func(e agent.Event) { s.emit(rt, req.TaskID, e) },
 	}
 	go func() {
+		defer release()
 		defer cancel()
 		_, runErr := loop.Run(ctx, req)
 		rt.mu.Lock()
@@ -545,6 +566,8 @@ func errorCode(status int) string {
 		return "NOT_FOUND"
 	case http.StatusGone:
 		return "SSE_BUFFER_EXPIRED"
+	case http.StatusTooManyRequests:
+		return "RATE_LIMITED"
 	case http.StatusServiceUnavailable:
 		return "SERVICE_UNAVAILABLE"
 	default:
@@ -557,5 +580,22 @@ func writeErr(w http.ResponseWriter, status int, msg string) {
 		"error":      msg,
 		"code":       errorCode(status),
 		"request_id": w.Header().Get("X-Request-ID"),
+	})
+}
+
+// writeRateLimitErr returns 429 with Retry-After and the throttled dimension so
+// clients can apply backoff instead of polling a task that was never created.
+func writeRateLimitErr(w http.ResponseWriter, e *ratelimit.RateLimitError) {
+	sec := int(math.Ceil(e.RetryAfter.Seconds()))
+	if sec < 1 {
+		sec = 1
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(sec))
+	writeJSON(w, http.StatusTooManyRequests, map[string]any{
+		"error":           e.Message,
+		"code":            "RATE_LIMITED",
+		"dimension":       e.Dimension,
+		"retry_after_sec": sec,
+		"request_id":      w.Header().Get("X-Request-ID"),
 	})
 }

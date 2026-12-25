@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>联系人登记 · 测试页</title></head>
+<body>
+<h1>联系人登记</h1>
+<form id="contact">
+  <label>联系人 <input id="contact_name" name="contact_name" aria-label="联系人" type="text"></label><br>
+  <label>邮箱 <input id="email" name="email" aria-label="邮箱" type="text"></label><br>
+  <label>公司地址 <input id="address" name="address" aria-label="公司地址" type="text"></label><br>
+  <label>部门
+    <select id="dept" name="dept" aria-label="部门">
+      <option value="">请选择</option><option value="研发">研发</option>
+      <option value="测试">测试</option><option value="产品">产品</option>
+    </select>
+  </label><br>
+  <label><input id="subscribe" name="subscribe" type="checkbox" aria-label="订阅通知"> 订阅通知</label><br>
+  <button type="button" id="save" aria-label="保存">保存（测试勿点）</button>
+</form>
+<script>
+  document.getElementById('save').addEventListener('click', function () {
+    alert('测试环境禁止提交');
+  });
+</script>
+</body>
+</html>

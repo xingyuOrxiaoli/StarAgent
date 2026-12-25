@@ -2,7 +2,9 @@ package eval
 
 import (
 	"context"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/xingyuOrxiaoli/StarAgent/internal/contract"
@@ -30,26 +32,72 @@ func (s *stubExec) Act(ctx context.Context, a contract.Action, taskID, sessionID
 	return s.snap, nil
 }
 
+func resultForCase(c Case) string {
+	if c.ExpectCircuitBreak {
+		return "触发熔断 MAX_STEPS"
+	}
+	if c.ExpectAskHuman {
+		return "需要人工处理 转人工 NEED_HUMAN"
+	}
+	parts := make([]string, 0, len(c.ExpectedFields)+len(c.ExpectedFacts))
+	for k, v := range c.ExpectedFields {
+		parts = append(parts, k+"="+v)
+	}
+	parts = append(parts, c.ExpectedFacts...)
+	return strings.Join(parts, " ")
+}
+
 func TestLoadCasesAndRunScorecard(t *testing.T) {
-	cases, err := LoadCases(filepath.Join("cases.jsonl"))
+	cases, err := LoadCases("cases.jsonl")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cases) < 8 {
-		t.Fatalf("expected at least 8 seed cases, got %d", len(cases))
+	if len(cases) != 40 {
+		t.Fatalf("expected 40 benchmark cases, got %d", len(cases))
 	}
 	snap := executor.BuildSnapshot(executor.RawPage{URL: "https://example.test"}, "t", "s")
 	factory := func(c Case) (model.Model, executor.Executor, func()) {
-		return &stubModel{result: "张三 13800000001 北京 月费 流量 合约期"}, &stubExec{snap: snap}, func() {}
+		return &stubModel{result: resultForCase(c)}, &stubExec{snap: snap}, func() {}
 	}
 	rep, err := Run("test-run", "remote_only", cases, factory, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep.Total != len(cases) || rep.Passed == 0 {
-		t.Fatalf("unexpected report: %+v", rep)
+	if rep.Total != len(cases) || rep.Passed != len(cases) {
+		t.Fatalf("expected full pass with stub model, got %+v", rep)
 	}
 	if rep.AvgSteps <= 0 || rep.TotalCostCNY <= 0 {
 		t.Fatalf("metrics not computed: %+v", rep)
+	}
+}
+
+func TestCaseSuiteIntegrity(t *testing.T) {
+	cases, err := LoadCases("cases.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	counts := map[string]int{}
+	for _, c := range cases {
+		if seen[c.ID] {
+			t.Fatalf("duplicate case id %s", c.ID)
+		}
+		seen[c.ID] = true
+		counts[c.Category]++
+		if c.Fixture == "" {
+			t.Fatalf("case %s has no fixture", c.ID)
+		}
+		if _, err := os.Stat(filepath.Join("..", c.Fixture)); err != nil {
+			t.Fatalf("case %s fixture missing: %s", c.ID, c.Fixture)
+		}
+		if c.ExpectCircuitBreak && c.ExpectAskHuman {
+			t.Fatalf("case %s has conflicting expectations", c.ID)
+		}
+	}
+	want := map[string]int{"form_fill": 14, "extract": 10, "exception": 8, "convergence": 8}
+	for cat, n := range want {
+		if counts[cat] != n {
+			t.Fatalf("category %s: expected %d cases, got %d", cat, n, counts[cat])
+		}
 	}
 }

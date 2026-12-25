@@ -63,6 +63,7 @@ type report struct {
 	Accepted       int            `json:"accepted"`
 	Succeeded      int            `json:"succeeded"`
 	Rejected       int            `json:"rejected"`
+	RateLimited    int            `json:"rate_limited"`
 	Timeout        int            `json:"timeout"`
 	ThroughputRPS  float64        `json:"throughput_rps"`
 	SuccessRate    float64        `json:"success_rate"`
@@ -172,7 +173,14 @@ func runOne(client *http.Client, url, token string, idx int, timeout time.Durati
 		s.LatencyMS = float64(time.Since(start).Microseconds()) / 1000
 		return s
 	}
+	retryAfter := resp.Header.Get("Retry-After")
 	resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		s.Status = "rate_limited"
+		s.Result = "retry_after=" + retryAfter
+		s.LatencyMS = float64(time.Since(start).Microseconds()) / 1000
+		return s
+	}
 	if resp.StatusCode != http.StatusAccepted {
 		s.Status, s.Result = "error", fmt.Sprintf("submit status %d", resp.StatusCode)
 		s.LatencyMS = float64(time.Since(start).Microseconds()) / 1000
@@ -214,11 +222,15 @@ func buildReport(url string, requests, concurrency int, rpm float64, tpm, maxCon
 			rep.Succeeded++
 		} else if s.Status == contract.TaskFailed {
 			rep.Rejected++
+		} else if s.Status == "rate_limited" {
+			rep.RateLimited++
 		} else if s.Status == "timeout" {
 			rep.Timeout++
 		}
-		if s.Status == contract.TaskSucceeded || s.Status == contract.TaskFailed {
-			rep.Accepted++
+		if s.Status == contract.TaskSucceeded || s.Status == contract.TaskFailed || s.Status == "rate_limited" {
+			if s.Status != "rate_limited" {
+				rep.Accepted++
+			}
 			latencies = append(latencies, s.LatencyMS)
 		}
 	}
@@ -263,8 +275,8 @@ func printReport(r report) {
 	fmt.Printf("AgentHarness local bench | target=%s external_cache=%s\n", r.Target, r.ExternalCache)
 	fmt.Printf("config    : requests=%d workers=%d max_concurrent=%d rpm=%.0f tpm=%d\n",
 		r.Requests, r.Concurrency, r.MaxConcurrent, r.RPM, r.TPM)
-	fmt.Printf("result    : succeeded=%d rejected=%d timeout=%d success_rate=%.1f%% elapsed=%dms throughput=%.1f req/s\n",
-		r.Succeeded, r.Rejected, r.Timeout, r.SuccessRate, r.ElapsedMS, r.ThroughputRPS)
+	fmt.Printf("result    : succeeded=%d rejected=%d rate_limited=%d timeout=%d success_rate=%.1f%% elapsed=%dms throughput=%.1f req/s\n",
+		r.Succeeded, r.Rejected, r.RateLimited, r.Timeout, r.SuccessRate, r.ElapsedMS, r.ThroughputRPS)
 	fmt.Printf("latency   : p50=%.1fms p95=%.1fms p99=%.1fms max=%.1fms\n",
 		r.P50LatencyMS, r.P95LatencyMS, r.P99LatencyMS, r.MaxLatencyMS)
 }

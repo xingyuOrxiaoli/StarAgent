@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>AgentHarness</title>
+  <style>
+    body { font: 13px/1.5 system-ui, sans-serif; margin: 0; padding: 12px; color: #1f2937; }
+    h1 { font-size: 15px; margin: 0 0 8px; }
+    .row { display: flex; gap: 6px; margin-bottom: 8px; }
+    input, textarea, button { font: inherit; padding: 6px; }
+    textarea { width: 100%; height: 72px; box-sizing: border-box; }
+    button { cursor: pointer; }
+    #log { background: #f8fafc; border: 1px solid #e2e8f0; height: 260px; overflow: auto; padding: 8px; white-space: pre-wrap; }
+    .meta { color: #64748b; font-size: 11px; }
+  </style>
+</head>
+<body>
+  <h1>AgentHarness · 对话式任务执行</h1>
+  <div class="meta">正常浏览并登录到目标页 → 在此输入任务按需接管（默认只填不提交）</div>
+  <div class="row">
+    <input id="token" type="password" placeholder="本地 token（见 HARNESS_LOCAL_TOKEN）" style="flex:1">
+  </div>
+  <textarea id="instruction" placeholder="例如：把姓名填为张三、手机号填为13800000001，先不要提交"></textarea>
+  <div class="row">
+    <button id="start">开始执行</button>
+    <button id="stop" disabled>停止</button>
+  </div>
+  <div id="log"></div>
+  <script src="sidepanel.js"></script>
+</body>
+</html>

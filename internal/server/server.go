@@ -71,6 +71,10 @@ func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if token != "" {
 			got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if got == "" {
+				// EventSource cannot set custom headers; query token is accepted on loopback only.
+				got = r.URL.Query().Get("token")
+			}
 			if got != token {
 				writeErr(w, http.StatusUnauthorized, "invalid local token")
 				return

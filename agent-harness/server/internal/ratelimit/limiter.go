@@ -59,7 +59,7 @@ func New(rpm float64, tpm int, maxConcurrent int) *Limiter {
 
 // PreAdmit performs one non-blocking admission pass across all three ceilings.
 // On success it returns the concurrency-slot release func; on failure no slot is leaked.
-func (l *Limiter) PreAdmit(ctx context.Context, estimatedTokens int) (func(), error) {
+func (l *Limiter) PreAdmit(ctx context.Context, taskID string, estimatedTokens int) (func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

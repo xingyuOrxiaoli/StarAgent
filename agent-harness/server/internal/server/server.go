@@ -269,7 +269,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 
 	// Fast-fail admission before any state mutation: a rejected task never enters
 	// SQLite or the idempotency table, so clients can retry the same task_id safely.
-	release, admitErr := s.Limiter.PreAdmit(context.Background(), 1000)
+	release, admitErr := s.Limiter.PreAdmit(context.Background(), req.TaskID, 1000)
 	if admitErr != nil {
 		var rle *ratelimit.RateLimitError
 		if errors.As(admitErr, &rle) {

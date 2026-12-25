@@ -33,14 +33,14 @@ func TestAllowModelCall(t *testing.T) {
 
 func TestPreAdmitFastRejectByConcurrency(t *testing.T) {
 	l := New(600, 600000, 1)
-	release, err := l.PreAdmit(context.Background(), 1000)
+	release, err := l.PreAdmit(context.Background(), "t1", 1000)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer release()
 
 	start := time.Now()
-	_, err = l.PreAdmit(context.Background(), 1000)
+	_, err = l.PreAdmit(context.Background(), "t2", 1000)
 	elapsed := time.Since(start)
 	var rle *RateLimitError
 	if !errors.As(err, &rle) || rle.Dimension != "concurrency" || !errors.Is(err, ErrRateLimited) {
@@ -76,7 +76,7 @@ func TestAllowModelCallFastRejectByRPM(t *testing.T) {
 func TestPreAdmitRollsBackSlotOnTPMReject(t *testing.T) {
 	// tpm=6000 -> burst=200 tokens, smaller than the 1000-token estimate.
 	l := New(600, 6000, 2)
-	_, err := l.PreAdmit(context.Background(), 1000)
+	_, err := l.PreAdmit(context.Background(), "t-tpm", 1000)
 	var rle *RateLimitError
 	if !errors.As(err, &rle) || rle.Dimension != "tpm" {
 		t.Fatalf("expected tpm RateLimitError, got %v", err)

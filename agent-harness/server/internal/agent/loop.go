@@ -59,7 +59,7 @@ func (l *Loop) Run(ctx context.Context, req contract.TaskRequest) (string, error
 		return "", err
 	}
 	if !l.Admitted {
-		release, admitErr := l.Limiter.PreAdmit(ctx, 1000)
+		release, admitErr := l.Limiter.PreAdmit(ctx, req.TaskID, 1000)
 		if admitErr != nil {
 			return "", l.fail(req.TaskID, admitErr)
 		}

@@ -106,7 +106,9 @@ curl http://127.0.0.1:8080/gateway/healthz
 HARNESS_TEST_POSTGRES_DSN="$HARNESS_POSTGRES_DSN" go test -tags=integration -p 1 ./... -count=1
 ```
 
-实测（真实 Redis/PG，64 并发 / `max_concurrent=8`）：`accepted=8`、`429=56`、`max_inflight=8`、零租约泄漏、每任务恰 1 条 trace；设计、分期与边界详见 `docs/06-跨副本集群化方案.md`。
+会话级执行器按 `session_id` 长驻 tab：同 URL 复用、URL 变更或新 owner 接管时重建并发送 `SESSION_REBOUND` 事件；租约过期后健康副本在客户端同 `task_id` 幂等重试时自动接管（`auto_takeover=true`、`max_attempts=3`，超限标记 `failed(LEASE_EXPIRED)`），通过每步 owner 校验与 `step_seq` 单调续写防双跑。
+
+实测（真实 Redis/PG，64 并发 / `max_concurrent=8`）：`accepted=8`、`429=56`、`max_inflight=8`、零租约泄漏、每任务恰 1 条 trace；接管实测 `attempt=2`、旧主 `ErrLeaseLost` 不覆盖状态/不关 SSE 流；设计、分期与边界详见 `docs/06-跨副本集群化方案.md`。
 
 ## 三档 A/B 评测
 
@@ -131,9 +133,11 @@ go run ./cmd/eval -compare baseline-local,baseline-hybrid,baseline-remote
 cd agent-harness/server
 go run ./cmd/bench -requests 64 -concurrency 16 -max-concurrent 8 -tpm 10000000 -out ./data/bench-limited.json
 go run ./cmd/bench -requests 64 -concurrency 16 -max-concurrent 32 -tpm 10000000 -out ./data/bench-relaxed.json
+HARNESS_POSTGRES_DSN='postgres://<user>:<pass>@127.0.0.1:5433/postgres?sslmode=disable' \
+  go run ./cmd/bench -cluster -requests 64 -concurrency 16 -max-concurrent 8 -tpm 10000000
 ```
 
-输出成功率、`rate_limited`（HTTP 429 快速拒绝数）、吞吐、P50/P95/P99 延迟与 `/metrics` 水位；stub 模式数字仅反映接入层与治理链路，不含真实模型与浏览器耗时。
+输出成功率、`rate_limited`（HTTP 429 快速拒绝数）、吞吐、P50/P95/P99 延迟与 `/metrics` 水位；`-cluster` 进程内拉起多副本连本机 Redis+PG 并自动清理数据，stub 模式数字仅反映接入层与治理链路，不含真实模型与浏览器耗时。
 
 ## 客户端交互（PC 扩展 / 移动端 H5）
 

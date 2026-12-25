@@ -1,10 +1,10 @@
-# StarAgent
+# StarAgent · AgentHarness
 
-分支 `rom/dev/agent-harness` 承载 **AgentHarness**：基于 Go 的 Agent 运行时与评测平台（个人求职练手项目，网页是第一个 tool adapter）。
+分支 `rom/dev/agent-harness-go` 承载 **AgentHarness**：基于 Go 的 Agent 运行时与评测平台（个人求职练手项目，网页是第一个 tool adapter）。
 
 - 全本地运行：`127.0.0.1:8080`，零服务器费用；API Key 只走本机 `.env`
-- 全 Go 1.22+，无 Python 运行依赖；本地 Ollama 3B 与远程 OpenAI 兼容 API 按 `ModelRouter` 分层路由
-- 核心能力：手写 Planner-Executor-Verifier 状态机、MCP 工具契约、上下文工程、三维限流、预算预扣与幂等结算、三重预算熔断、逐步 trace 回放、40 条评测集回归
+- 全 Go（go.mod 声明 1.23.2，由 toolchain 自动切换），无 Python 运行依赖；本地 Ollama 3B 与远程 OpenAI 兼容 API 按 `ModelRouter` 分层路由
+- 核心能力：手写 Planner-Executor-Verifier 状态机、MCP 工具契约、上下文工程、三维限流、预算预扣与幂等结算、三重预算熔断、逐步 trace 回放、40 条评测集回归（当前种子 8 条）
 
 ## 目录结构
 
@@ -23,18 +23,28 @@ internal/server/     net/http + SSE 接入层
 eval/                表驱动 EvalRunner 与评测集
 fixtures/            自建测试 H5 页面
 clients/pc-extension/ Chrome MV3 侧边栏
-configs/             本地配置示例
-docs/                方案文档
+docs/                方案文档与落地说明
 ```
 
 ## 快速开始
 
 ```bash
-cp .env.example .env          # 填写远程模型 API Key
+cp .env.example .env                       # 填写 REMOTE_API_KEY
 cp configs/local.yaml.example configs/local.yaml
-go test ./...
-go run ./cmd/server
+go test ./... -count=1                     # 单元 + 评测回归
+go run ./cmd/server                        # 需本机有 Chromium
 ```
+
+启动后接口：
+
+| 接口 | 说明 |
+|---|---|
+| `POST /tasks` | 提交任务（幂等 `task_id`），返回 `202` |
+| `GET /tasks/{id}/events` | SSE 流式进度，支持 `Last-Event-ID` 续传 |
+| `GET /tasks/{id}/trace` | 逐步 trace 回放 |
+| `POST /tasks/{id}/cancel` | 沿 `context` 取消传播 |
+
+本地 token 通过 `Authorization: Bearer <token>` 校验；EventSource 支持 `?token=` 查询参数（仅回环监听）。
 
 ## 代码提交commit模板如下
 

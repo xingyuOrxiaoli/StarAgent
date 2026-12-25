@@ -152,12 +152,17 @@ func wireCluster(cfg *config.Config) (store.TaskStore, budget.LedgerStore, ratel
 	limiter := clusterlimit.New(rdb, cfg.RateLimit.RPM, cfg.RateLimit.TPM,
 		cfg.RateLimit.MaxConcurrentTasks, leaseTTL, "harness")
 	bus := clusterbus.New(rdb, "harness", 2000)
+	maxAttempts := 1 // phase-1 fail-fast: expired lease becomes failed(LEASE_EXPIRED)
+	if cfg.Cluster.AutoTakeover {
+		maxAttempts = cfg.Cluster.MaxAttempts
+	}
 	hooks := &server.ClusterHooks{
-		ReplicaID: cfg.Cluster.ReplicaID,
-		LeaseTTL:  leaseTTL,
-		Leases:    pg,
-		Bus:       bus,
-		Admission: limiter,
+		ReplicaID:   cfg.Cluster.ReplicaID,
+		LeaseTTL:    leaseTTL,
+		MaxAttempts: maxAttempts,
+		Leases:      pg,
+		Bus:         bus,
+		Admission:   limiter,
 	}
 	return pg, ledger, limiter, hooks, nil
 }

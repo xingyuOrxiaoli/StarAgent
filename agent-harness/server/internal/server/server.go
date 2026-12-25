@@ -296,45 +296,60 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Idempotency across SSE buffer eviction and server restarts: never re-run a persisted task.
+	// Idempotency across SSE buffer eviction and server restarts: never re-run a
+	// persisted task unless its cluster lease expired and this replica wins takeover.
 	if s.Store != nil {
 		rec, err := s.Store.GetTask(req.TaskID)
-		if err == nil {
-			release()
+		switch {
+		case err == nil:
 			if s.Cluster != nil && (rec.Status == contract.TaskRunning || rec.Status == contract.TaskCreated) {
-				writeJSON(w, http.StatusOK, map[string]string{"task_id": req.TaskID, "status": "already_running"})
+				acquired, aerr := s.Cluster.Leases.TryAcquireLease(
+					context.Background(), req.TaskID, s.Cluster.ReplicaID, s.Cluster.LeaseTTL)
+				if aerr != nil {
+					release()
+					writeErr(w, http.StatusInternalServerError, aerr.Error())
+					return
+				}
+				if !acquired {
+					release()
+					writeJSON(w, http.StatusOK, map[string]string{"task_id": req.TaskID, "status": "already_running"})
+					return
+				}
+				// Takeover succeeded: resume from persisted trace with a fresh SSE stream append.
+			} else {
+				release()
+				writeJSON(w, http.StatusOK, map[string]string{
+					"task_id": req.TaskID, "status": rec.Status, "result": rec.Result, "idempotent": "true",
+				})
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]string{
-				"task_id": req.TaskID, "status": rec.Status, "result": rec.Result, "idempotent": "true",
-			})
-			return
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			release()
-			writeErr(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if err := s.Store.CreateTask(req); err != nil {
-			release()
-			writeErr(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if s.Cluster != nil {
-			// Only one replica may win the owner lease; loser releases its admission slot.
-			acquired, err := s.Cluster.Leases.TryAcquireLease(context.Background(), req.TaskID, s.Cluster.ReplicaID, s.Cluster.LeaseTTL)
-			if err != nil {
+		case errors.Is(err, sql.ErrNoRows):
+			if err := s.Store.CreateTask(req); err != nil {
 				release()
 				writeErr(w, http.StatusInternalServerError, err.Error())
 				return
 			}
-			if !acquired {
-				release()
-				writeJSON(w, http.StatusOK, map[string]string{"task_id": req.TaskID, "status": "already_running"})
-				return
+			if s.Cluster != nil {
+				// Only one replica may win the owner lease; loser releases its admission slot.
+				acquired, err := s.Cluster.Leases.TryAcquireLease(
+					context.Background(), req.TaskID, s.Cluster.ReplicaID, s.Cluster.LeaseTTL)
+				if err != nil {
+					release()
+					writeErr(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				if !acquired {
+					release()
+					writeJSON(w, http.StatusOK, map[string]string{"task_id": req.TaskID, "status": "already_running"})
+					return
+				}
+			} else {
+				_ = s.Store.UpdateTaskStatus(req.TaskID, contract.TaskRunning, "")
 			}
-		} else {
-			_ = s.Store.UpdateTaskStatus(req.TaskID, contract.TaskRunning, "")
+		default:
+			release()
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
 		}
 	}
 
@@ -362,25 +377,32 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		Emit:     func(e agent.Event) { s.emit(rt, req.TaskID, e) },
 	}
 	if s.Cluster != nil {
+		loop.Owner = s.Cluster.ReplicaID
 		if st, ok := s.Store.(interface {
-			Status(context.Context, string) (string, error)
+			State(context.Context, string) (string, string, error)
 		}); ok {
-			loop.StatusCheck = func(id string) (string, error) { return st.Status(context.Background(), id) }
+			loop.StateCheck = func(id string) (string, string, error) {
+				return st.State(context.Background(), id)
+			}
 		}
 	}
 	go func() {
 		defer release()
 		defer cancel()
 		_, runErr := loop.Run(ctx, req)
+		leaseLost := errors.Is(runErr, agent.ErrLeaseLost)
 		rt.mu.Lock()
 		rt.done = true
 		rt.finishedAt = time.Now()
 		overflow := rt.overflow
 		rt.mu.Unlock()
-		if s.Cluster != nil && s.Cluster.Bus != nil {
+		// A superseded owner must not close the Redis Stream still serving the new owner.
+		if s.Cluster != nil && s.Cluster.Bus != nil && !leaseLost {
 			_ = s.Cluster.Bus.Finish(context.Background(), req.TaskID)
 		}
 		switch {
+		case leaseLost:
+			s.logger().Info("lease_lost", map[string]any{"task_id": req.TaskID, "replica_id": s.Cluster.ReplicaID})
 		case overflow:
 			s.stats.failed.Add(1)
 			if s.Store != nil {

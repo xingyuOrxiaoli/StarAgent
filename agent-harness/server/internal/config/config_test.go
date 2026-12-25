@@ -105,4 +105,21 @@ func TestValidateClusterRequiresLoopbackAndReplicaID(t *testing.T) {
 	if err := c.Validate(); err == nil {
 		t.Fatal("expected error for empty replica_id")
 	}
+	c.Cluster.ReplicaID = "replica-1"
+	c.Cluster.MaxAttempts = 0
+	if err := c.Validate(); err == nil {
+		t.Fatal("expected error for non-positive max_attempts")
+	}
+}
+
+func TestClusterAutoTakeoverEnvOverrides(t *testing.T) {
+	t.Setenv("HARNESS_CLUSTER_AUTO_TAKEOVER", "false")
+	t.Setenv("HARNESS_CLUSTER_MAX_ATTEMPTS", "5")
+	c, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Cluster.AutoTakeover || c.Cluster.MaxAttempts != 5 {
+		t.Fatalf("unexpected takeover config: %+v", c.Cluster)
+	}
 }

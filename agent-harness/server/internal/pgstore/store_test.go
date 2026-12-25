@@ -107,7 +107,7 @@ func TestExpireLeasesMarksFailed(t *testing.T) {
 	if _, err := s.DB().ExecContext(ctx, `UPDATE harness_tasks SET lease_until=NOW() - INTERVAL '1 second' WHERE task_id=$1`, id); err != nil {
 		t.Fatal(err)
 	}
-	n, err := s.ExpireLeases(ctx)
+	n, err := s.ExpireLeases(ctx, 1)
 	if err != nil || n < 1 {
 		t.Fatalf("expected expired lease to be marked failed: n=%d err=%v", n, err)
 	}
@@ -117,5 +117,54 @@ func TestExpireLeasesMarksFailed(t *testing.T) {
 	}
 	if _, err := s.GetTask("missing-" + id); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("expected sql.ErrNoRows, got %v", err)
+	}
+}
+
+func TestExpiredLeaseAutoTakeoverAndBoundedAttempts(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	id := fmt.Sprintf("pg-takeover-%d", time.Now().UnixNano())
+	t.Cleanup(func() {
+		_, _ = s.DB().Exec(`DELETE FROM harness_trace_steps WHERE task_id=$1`, id)
+		_, _ = s.DB().Exec(`DELETE FROM harness_tasks WHERE task_id=$1`, id)
+	})
+	if err := s.CreateTask(contract.TaskRequest{TaskID: id, SessionID: "s1", Instruction: "自动接管"}); err != nil {
+		t.Fatal(err)
+	}
+	expire := func() {
+		if _, err := s.DB().ExecContext(ctx,
+			`UPDATE harness_tasks SET lease_until=NOW() - INTERVAL '1 second' WHERE task_id=$1`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if ok, err := s.TryAcquireLease(ctx, id, "replica-1", 30*time.Second); err != nil || !ok {
+		t.Fatalf("replica-1 acquire failed: ok=%v err=%v", ok, err)
+	}
+	expire()
+	// With maxAttempts=3, the sweeper must leave the task takeover-able.
+	if n, err := s.ExpireLeases(ctx, 3); err != nil || n != 0 {
+		t.Fatalf("auto-takeover must not fail the task early: n=%d err=%v", n, err)
+	}
+	if ok, err := s.TryAcquireLease(ctx, id, "replica-2", 30*time.Second); err != nil || !ok {
+		t.Fatalf("replica-2 must take over expired lease: ok=%v err=%v", ok, err)
+	}
+	status, owner, err := s.State(ctx, id)
+	if err != nil || status != contract.TaskRunning || owner != "replica-2" {
+		t.Fatalf("unexpected state after takeover: status=%s owner=%s err=%v", status, owner, err)
+	}
+
+	// After maxAttempts attempts, expiry becomes a terminal LEASE_EXPIRED.
+	expire()
+	if ok, err := s.TryAcquireLease(ctx, id, "replica-3", 30*time.Second); err != nil || !ok {
+		t.Fatalf("replica-3 must take over second expiry: ok=%v err=%v", ok, err)
+	}
+	expire()
+	if n, err := s.ExpireLeases(ctx, 3); err != nil || n != 1 {
+		t.Fatalf("exhausted attempts must be marked failed: n=%d err=%v", n, err)
+	}
+	rec, err := s.GetTask(id)
+	if err != nil || rec.Status != contract.TaskFailed || rec.Result != "LEASE_EXPIRED" {
+		t.Fatalf("expected terminal LEASE_EXPIRED, got %+v err=%v", rec, err)
 	}
 }

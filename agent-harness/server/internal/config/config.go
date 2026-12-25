@@ -70,6 +70,8 @@ type Config struct {
 		PostgresDSN      string `yaml:"-"` // from HARNESS_POSTGRES_DSN only
 		LeaseTTLSec      int    `yaml:"lease_ttl_sec"`
 		RenewIntervalSec int    `yaml:"renew_interval_sec"`
+		AutoTakeover     bool   `yaml:"auto_takeover"`
+		MaxAttempts      int    `yaml:"max_attempts"`
 	} `yaml:"cluster"`
 }
 
@@ -120,6 +122,8 @@ func defaults(c *Config) {
 	c.Cluster.RedisAddr = "127.0.0.1:6379"
 	c.Cluster.LeaseTTLSec = 30
 	c.Cluster.RenewIntervalSec = 10
+	c.Cluster.AutoTakeover = true
+	c.Cluster.MaxAttempts = 3
 }
 
 func overrideEnv(c *Config) {
@@ -144,6 +148,8 @@ func overrideEnv(c *Config) {
 	setStr(&c.Cluster.PostgresDSN, "HARNESS_POSTGRES_DSN")
 	setInt(&c.Cluster.LeaseTTLSec, "HARNESS_LEASE_TTL_SEC")
 	setInt(&c.Cluster.RenewIntervalSec, "HARNESS_LEASE_RENEW_INTERVAL_SEC")
+	setBool(&c.Cluster.AutoTakeover, "HARNESS_CLUSTER_AUTO_TAKEOVER")
+	setInt(&c.Cluster.MaxAttempts, "HARNESS_CLUSTER_MAX_ATTEMPTS")
 	setInt(&c.Budget.MaxSteps, "MAX_STEPS")
 	setInt(&c.Budget.MaxTokens, "MAX_TOKENS")
 	setInt(&c.Budget.MaxWallClockSec, "MAX_WALL_CLOCK_SEC")
@@ -192,6 +198,9 @@ func (c *Config) Validate() error {
 		}
 		if c.Cluster.LeaseTTLSec <= 0 || c.Cluster.RenewIntervalSec <= 0 {
 			return fmt.Errorf("cluster lease_ttl_sec/renew_interval_sec must be positive")
+		}
+		if c.Cluster.MaxAttempts < 1 {
+			return fmt.Errorf("cluster max_attempts must be positive")
 		}
 	}
 	switch c.Model.Policy {

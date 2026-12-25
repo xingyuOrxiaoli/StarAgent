@@ -29,7 +29,8 @@ type LeaseStore interface {
 	RenewLease(ctx context.Context, taskID, replicaID string, ttl time.Duration) error
 	MarkCancelled(ctx context.Context, taskID string) error
 	Status(ctx context.Context, taskID string) (string, error)
-	ExpireLeases(ctx context.Context) (int64, error)
+	State(ctx context.Context, taskID string) (status, owner string, err error)
+	ExpireLeases(ctx context.Context, maxAttempts int) (int64, error)
 }
 
 var _ TaskStore = (*Store)(nil)

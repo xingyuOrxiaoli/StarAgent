@@ -234,13 +234,27 @@ func (s *Store) Status(ctx context.Context, taskID string) (string, error) {
 	return status, err
 }
 
-// ExpireLeases marks crashed-owner tasks as failed(LEASE_EXPIRED) so they never
-// stay stuck in running and their concurrency slots are released.
-func (s *Store) ExpireLeases(ctx context.Context) (int64, error) {
+// State returns both status and owner_replica in one query so a running Loop can
+// detect cross-replica cancellation and lease takeover before its next step.
+func (s *Store) State(ctx context.Context, taskID string) (string, string, error) {
+	var status, owner string
+	err := s.db.QueryRowContext(ctx, `SELECT status, owner_replica FROM harness_tasks WHERE task_id=$1`, taskID).Scan(&status, &owner)
+	return status, owner, err
+}
+
+// ExpireLeases terminates only tasks that have exhausted maxAttempts. Tasks with
+// remaining attempts keep status='running' with an expired lease_until so another
+// replica can take over via TryAcquireLease; with maxAttempts=1 the phase-1
+// fail-fast LEASE_EXPIRED semantics are preserved.
+func (s *Store) ExpireLeases(ctx context.Context, maxAttempts int) (int64, error) {
+	if maxAttempts < 1 {
+		maxAttempts = 1
+	}
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE harness_tasks
 		    SET status='failed', result='LEASE_EXPIRED', lease_until=NULL, updated_at=NOW()
-		  WHERE status='running' AND lease_until IS NOT NULL AND lease_until < NOW()`)
+		  WHERE status='running' AND lease_until IS NOT NULL AND lease_until < NOW()
+		    AND attempt >= $1`, maxAttempts)
 	if err != nil {
 		return 0, err
 	}

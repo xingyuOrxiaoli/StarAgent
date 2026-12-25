@@ -17,8 +17,13 @@ import (
 	"github.com/xingyuOrxiaoli/StarAgent/internal/tools"
 )
 
-// ErrCancelled signals a cluster-level cancellation observed via persisted status.
-var ErrCancelled = errors.New("task cancelled")
+var (
+	// ErrCancelled signals a cluster-level cancellation observed via persisted status.
+	ErrCancelled = errors.New("task cancelled")
+	// ErrLeaseLost signals that another replica took over task ownership; the
+	// old owner must stop without touching persisted status or the SSE stream.
+	ErrLeaseLost = errors.New("task lease lost")
+)
 
 // Event is pushed to subscribers via SSE. It is progress visualization, not the product output.
 type Event struct {
@@ -43,9 +48,11 @@ type Loop struct {
 	Store    store.TaskStore
 	Emit     Emitter
 	Admitted bool // true when the HTTP layer already holds a PreAdmit lease
-	// StatusCheck is optional cluster-mode fallback for cross-replica cancellation
-	// when a Pub/Sub cancel message is missed.
-	StatusCheck func(taskID string) (string, error)
+	// Owner identifies this replica's lease in cluster mode.
+	Owner string
+	// StateCheck observes persisted (status, owner) each step as a fallback for
+	// missed Pub/Sub cancels and lease takeover by another replica.
+	StateCheck func(taskID string) (status, owner string, err error)
 }
 
 func (l *Loop) emit(e Event) {
@@ -96,12 +103,17 @@ func (l *Loop) Run(ctx context.Context, req contract.TaskRequest) (string, error
 	}
 
 	var final string
+	// Across lease takeovers, preserve prior trace steps and keep step_seq
+	// monotonic so idempotent Charge/AppendStep never collide with old attempts.
 	stepSeq := 0
+	if l.Store != nil {
+		if steps, err := l.Store.Steps(req.TaskID); err == nil {
+			stepSeq = len(steps)
+		}
+	}
 	for {
-		if l.StatusCheck != nil {
-			if status, err := l.StatusCheck(req.TaskID); err == nil && status == contract.TaskCancelled {
-				return "", ErrCancelled
-			}
+		if err := l.checkLease(req.TaskID); err != nil {
+			return "", err
 		}
 		stepSeq++
 		diff := cb.ObserveDiff(snap)
@@ -123,6 +135,11 @@ func (l *Loop) Run(ctx context.Context, req contract.TaskRequest) (string, error
 		resp, merr := l.Router.Chat(ctx, mreq)
 		if merr != nil {
 			return "", l.fail(req.TaskID, merr)
+		}
+		// A slow model call may finish after another replica took over; re-check
+		// ownership before charging, tracing or emitting any step event.
+		if err := l.checkLease(req.TaskID); err != nil {
+			return "", err
 		}
 		tokensIn := resp.TokensIn + sumResp.TokensIn
 		tokensOut := resp.TokensOut + sumResp.TokensOut
@@ -249,6 +266,23 @@ func (l *Loop) verifyResult(text string, steps int) string {
 		return FinishResult(GuardVerdict{Stop: true, Reason: "EMPTY_RESULT", Action: "circuit_break"}, steps)
 	}
 	return fmt.Sprintf("任务完成（%d 步）：%s", steps, text)
+}
+
+func (l *Loop) checkLease(taskID string) error {
+	if l.StateCheck == nil {
+		return nil
+	}
+	status, owner, err := l.StateCheck(taskID)
+	if err != nil {
+		return nil // transient read failure; cancellation/lease loss is rechecked next step
+	}
+	if status == contract.TaskCancelled {
+		return ErrCancelled
+	}
+	if l.Owner != "" && owner != "" && owner != l.Owner {
+		return ErrLeaseLost
+	}
+	return nil
 }
 
 func (l *Loop) fail(taskID string, err error) error {

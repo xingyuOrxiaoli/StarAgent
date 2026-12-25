@@ -20,11 +20,12 @@ type LeaseRenewer interface {
 
 // ClusterHooks wires the shared PostgreSQL lease store and Redis event bus.
 type ClusterHooks struct {
-	ReplicaID string
-	LeaseTTL  time.Duration
-	Leases    store.LeaseStore
-	Bus       *clusterbus.Bus
-	Admission LeaseRenewer
+	ReplicaID   string
+	LeaseTTL    time.Duration
+	MaxAttempts int // 1 disables auto-takeover (phase-1 fail-fast LEASE_EXPIRED)
+	Leases      store.LeaseStore
+	Bus         *clusterbus.Bus
+	Admission   LeaseRenewer
 }
 
 // StartCluster attaches cluster coordination and starts cancel broadcast
@@ -64,7 +65,7 @@ func (s *Server) renewClusterLeases(ctx context.Context) {
 	if h == nil || h.Leases == nil {
 		return
 	}
-	_, _ = h.Leases.ExpireLeases(ctx)
+	_, _ = h.Leases.ExpireLeases(ctx, h.MaxAttempts)
 
 	s.mu.Lock()
 	ids := make([]string, 0, len(s.tasks))
@@ -79,6 +80,14 @@ func (s *Server) renewClusterLeases(ctx context.Context) {
 	s.mu.Unlock()
 
 	for _, id := range ids {
+		if st, ok := h.Leases.(interface {
+			State(context.Context, string) (string, string, error)
+		}); ok {
+			if _, owner, err := st.State(ctx, id); err == nil && owner != "" && owner != h.ReplicaID {
+				s.cancelLocal(id)
+				continue
+			}
+		}
 		_ = h.Leases.RenewLease(ctx, id, h.ReplicaID, h.LeaseTTL)
 		if h.Admission != nil {
 			_, _ = h.Admission.RenewLease(ctx, id)

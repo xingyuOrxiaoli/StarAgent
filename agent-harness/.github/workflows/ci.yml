@@ -22,3 +22,5 @@ jobs:
         run: go test ./... -count=1
       - name: Eval CLI offline self-check
         run: go run ./cmd/eval -stub -policy hybrid -db ""
+      - name: Local concurrency bench self-check
+        run: go run ./cmd/bench -requests 16 -concurrency 4 -max-concurrent 8

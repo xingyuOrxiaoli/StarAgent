@@ -24,6 +24,7 @@ StarAgent/                      仓库根（仅 .gitignore / LICENSE / README.md
     │   ├── .env.example / configs/
     │   ├── cmd/server/         服务入口
     │   ├── cmd/eval/           三档 A/B 评测入口
+    │   ├── cmd/bench/          本地并发压测入口
     │   ├── internal/contract/  三端共享 PageSnapshot / Action JSON Schema
     │   ├── internal/config/    本机配置与 .env 加载
     │   ├── internal/model/     OpenAI 兼容 Client + ModelRouter
@@ -66,6 +67,7 @@ go run ./cmd/server                        # 需本机有 Chromium
 | `GET /tasks/{id}/events` | SSE 流式进度，支持 `Last-Event-ID` 续传；缓冲过期返回 `410` 引导走 trace |
 | `GET /tasks/{id}/trace` | 逐步 trace 回放 |
 | `GET /tasks/{id}/usage` | 预算账本：已用 token/成本/步数、剩余额度与逐步明细 |
+| `GET /metrics` | 运行时指标：并发/SSE 订阅/限流水位/预算消耗/零外部缓存标记 |
 | `POST /tasks/{id}/cancel` | 显式沿 `context` 取消传播；客户端断开 SSE 不会取消任务 |
 
 本地 token 通过 `Authorization: Bearer <token>` 校验；EventSource 支持 `?token=` 查询参数（仅回环监听）。
@@ -84,3 +86,15 @@ go run ./cmd/eval -compare baseline-local,baseline-hybrid,baseline-remote
 ```
 
 成绩单写入 `agent-harness/server/data/harness.db`（成功率 / 平均步数 / 平均 token / 成本 / 熔断率 / P95），`-out` 可导出 JSON。
+
+## 本地并发压测
+
+`cmd/bench` 默认在进程内起 stub 运行时（不需要 Chromium、模型 API 或 Redis），也可 `-target http://127.0.0.1:8080` 压测真实服务：
+
+```bash
+cd agent-harness/server
+go run ./cmd/bench -requests 64 -concurrency 16 -max-concurrent 8 -out ./data/bench-limited.json
+go run ./cmd/bench -requests 64 -concurrency 16 -max-concurrent 32 -out ./data/bench-relaxed.json
+```
+
+输出成功率、限流拒绝数、吞吐、P50/P95/P99 延迟与 `/metrics` 水位；stub 模式数字仅反映接入层与治理链路，不含真实模型与浏览器耗时。

@@ -27,12 +27,18 @@ import (
 
 // taskRetention bounds how long finished tasks keep their in-memory SSE buffer.
 // After this window the task remains queryable via SQLite /trace and /tasks/{id}.
-const taskRetention = 10 * time.Minute
+const (
+	taskRetention        = 10 * time.Minute
+	maxEventsPerTask     = 2000
+	maxEventBytesPerTask = 4 << 20
+)
 
 type runningTask struct {
 	cancel      context.CancelFunc
 	mu          sync.Mutex
 	events      []agent.Event
+	bytes       int
+	overflow    bool
 	done        bool
 	subscribers int
 	finishedAt  time.Time
@@ -47,30 +53,59 @@ type Server struct {
 	Router  *model.Router
 	Exec    executor.Executor
 
-	mu    sync.Mutex
-	tasks map[string]*runningTask
-	stats runtimeStats
-	Log   *logx.Logger
+	mu        sync.Mutex
+	tasks     map[string]*runningTask
+	stats     runtimeStats
+	Log       *logx.Logger
+	startedAt time.Time
 }
 
 func (s *Server) logger() *logx.Logger {
 	if s.Log == nil {
-		s.Log = logx.New(nil)
+		return logx.New(nil)
 	}
 	return s.Log
 }
 
-// New constructs the HTTP server with a lazy browser pool if no executor is supplied.
+// New constructs the HTTP server with a self-contained ledger and logger.
 func New(cfg *config.Config, st *store.Store, router *model.Router, exec executor.Executor) *Server {
-	return &Server{
-		Cfg:     cfg,
-		Ledger:  budget.NewLedger(200000, 5.0),
-		Limiter: ratelimit.New(cfg.RateLimit.RPM, cfg.RateLimit.TPM, cfg.RateLimit.MaxConcurrentTasks),
-		Store:   st,
-		Router:  router,
-		Exec:    exec,
-		tasks:   map[string]*runningTask{},
+	return NewWithLedger(cfg, st, router, exec, nil, nil)
+}
+
+// NewWithLedger wires an externally shared ledger and structured logger so the
+// model router and HTTP accounting always reference the same budget instance.
+func NewWithLedger(cfg *config.Config, st *store.Store, router *model.Router, exec executor.Executor, ledger *budget.Ledger, log *logx.Logger) *Server {
+	if ledger == nil {
+		ledger = budget.NewLedger(200000, 5.0)
 	}
+	if log == nil {
+		log = logx.New(nil)
+	}
+	return &Server{
+		Cfg:       cfg,
+		Ledger:    ledger,
+		Limiter:   ratelimit.New(cfg.RateLimit.RPM, cfg.RateLimit.TPM, cfg.RateLimit.MaxConcurrentTasks),
+		Store:     st,
+		Router:    router,
+		Exec:      exec,
+		tasks:     map[string]*runningTask{},
+		Log:       log,
+		startedAt: time.Now(),
+	}
+}
+
+// Shutdown cancels all running tasks so graceful HTTP shutdown is bounded.
+func (s *Server) Shutdown() {
+	s.mu.Lock()
+	tasks := make([]*runningTask, 0, len(s.tasks))
+	for _, rt := range s.tasks {
+		tasks = append(tasks, rt)
+	}
+	s.mu.Unlock()
+	for _, rt := range tasks {
+		rt.cancel()
+	}
+	s.logger().Info("server_shutdown", map[string]any{"running_tasks": len(tasks)})
 }
 
 // Handler returns the HTTP mux with all local endpoints.
@@ -105,6 +140,28 @@ func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// emit appends one SSE event with a hard per-task memory bound.
+// On overflow the task is cancelled and flagged so the terminal state is failed.
+func (s *Server) emit(rt *runningTask, taskID string, e agent.Event) {
+	rt.mu.Lock()
+	b, _ := json.Marshal(e)
+	if len(rt.events) < maxEventsPerTask && rt.bytes+len(b) <= maxEventBytesPerTask {
+		rt.events = append(rt.events, e)
+		rt.bytes += len(b)
+		rt.mu.Unlock()
+		return
+	}
+	overflow := !rt.overflow
+	if overflow {
+		rt.overflow = true
+	}
+	rt.mu.Unlock()
+	if overflow {
+		rt.cancel()
+		s.logger().Warn("sse_buffer_overflow", map[string]any{"task_id": taskID})
+	}
+}
+
 // sweepTasks evicts finished SSE buffers past their retention window.
 func (s *Server) sweepTasks() {
 	s.mu.Lock()
@@ -120,7 +177,24 @@ func (s *Server) sweepTasks() {
 }
 
 func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "service": "AgentHarness"})
+	resp := map[string]any{
+		"status":     "ok",
+		"service":    "AgentHarness",
+		"policy":     s.Cfg.Model.Policy,
+		"uptime_sec": int64(time.Since(s.startedAt).Seconds()),
+	}
+	if r.URL.Query().Get("probe") == "ready" {
+		if s.Store == nil {
+			writeErr(w, http.StatusServiceUnavailable, "store not configured")
+			return
+		}
+		if err := s.Store.Ping(); err != nil {
+			writeErr(w, http.StatusServiceUnavailable, "store unavailable: "+err.Error())
+			return
+		}
+		resp["ready"] = true
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
@@ -230,11 +304,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		Ledger:  s.Ledger,
 		Limiter: s.Limiter,
 		Store:   s.Store,
-		Emit: func(e agent.Event) {
-			rt.mu.Lock()
-			rt.events = append(rt.events, e)
-			rt.mu.Unlock()
-		},
+		Emit:    func(e agent.Event) { s.emit(rt, req.TaskID, e) },
 	}
 	go func() {
 		defer cancel()
@@ -242,8 +312,14 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		rt.mu.Lock()
 		rt.done = true
 		rt.finishedAt = time.Now()
+		overflow := rt.overflow
 		rt.mu.Unlock()
 		switch {
+		case overflow:
+			s.stats.failed.Add(1)
+			if s.Store != nil {
+				_ = s.Store.UpdateTaskStatus(req.TaskID, contract.TaskFailed, "SSE buffer overflow")
+			}
 		case ctx.Err() != nil:
 			s.stats.cancelled.Add(1)
 			if s.Store != nil {

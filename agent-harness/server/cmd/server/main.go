@@ -30,7 +30,7 @@ func main() {
 	defer st.Close()
 
 	remote := model.NewOpenAIClient(cfg.Model.Remote.BaseURL, cfg.Model.Remote.APIKey, cfg.Model.Remote.Model, "remote")
-	remote.PriceCNYPer1MIn = 1.0  // 参考单价，按实际供应商调整
+	remote.PriceCNYPer1MIn = 1.0 // 参考单价，按实际供应商调整
 	remote.PriceCNYPer1MOut = 2.0
 	local := model.NewOpenAIClient(cfg.Model.Local.BaseURL, cfg.Model.Local.APIKey, cfg.Model.Local.Model, "local")
 
@@ -43,20 +43,20 @@ func main() {
 	}
 	defer pool.Close()
 
-	srv := server.New(cfg, st, router, pool)
-	srv.Ledger = ledger
-	srv.Router = router
+	srv := server.NewWithLedger(cfg, st, router, pool, ledger, nil)
 
 	httpSrv := &http.Server{
 		Addr:         cfg.Server.Addr,
 		Handler:      srv.Handler(),
 		ReadTimeout:  time.Duration(cfg.Server.ReadTimeoutSec) * time.Second,
 		WriteTimeout: time.Duration(cfg.Server.WriteTimeoutSec) * time.Second,
+		IdleTimeout:  120 * time.Second,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go func() {
 		<-ctx.Done()
+		srv.Shutdown()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = httpSrv.Shutdown(shutdownCtx)

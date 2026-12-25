@@ -88,6 +88,11 @@ func (s *Store) CreateTask(req contract.TaskRequest) error {
 	return err
 }
 
+// Ping checks that the local SQLite handle is alive (readiness probe).
+func (s *Store) Ping() error {
+	return s.db.Ping()
+}
+
 // UpdateTaskStatus updates terminal state and result summary.
 func (s *Store) UpdateTaskStatus(taskID, status, result string) error {
 	now := time.Now().UTC().Format(time.RFC3339Nano)

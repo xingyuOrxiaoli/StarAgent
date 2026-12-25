@@ -11,10 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xingyuOrxiaoli/StarAgent/internal/agent"
 	"github.com/xingyuOrxiaoli/StarAgent/internal/budget"
 	"github.com/xingyuOrxiaoli/StarAgent/internal/config"
 	"github.com/xingyuOrxiaoli/StarAgent/internal/contract"
 	"github.com/xingyuOrxiaoli/StarAgent/internal/executor"
+	"github.com/xingyuOrxiaoli/StarAgent/internal/logx"
 	"github.com/xingyuOrxiaoli/StarAgent/internal/model"
 	"github.com/xingyuOrxiaoli/StarAgent/internal/ratelimit"
 	"github.com/xingyuOrxiaoli/StarAgent/internal/store"
@@ -385,5 +387,59 @@ func TestEnterpriseRequestGuards(t *testing.T) {
 	resp.Body.Close()
 	if resp.Header.Get("X-Request-ID") != "custom-trace-01" {
 		t.Fatal("custom X-Request-ID not propagated")
+	}
+}
+
+func TestReadinessProbe(t *testing.T) {
+	s := newTestServer(t)
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+
+	resp := doAuth(t, http.MethodGet, ts.URL+"/healthz?probe=ready", nil)
+	var out map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || out["ready"] != true {
+		t.Fatalf("expected ready, got %d %+v", resp.StatusCode, out)
+	}
+
+	_ = s.Store.Close()
+	resp = doAuth(t, http.MethodGet, ts.URL+"/healthz?probe=ready", nil)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when store closed, got %d", resp.StatusCode)
+	}
+}
+
+func TestShutdownCancelsRunningTasks(t *testing.T) {
+	s := newTestServer(t)
+	s.Router = model.NewRouter(&blockingModel{}, nil, "remote_only", s.Ledger)
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+
+	resp := doAuth(t, http.MethodPost, ts.URL+"/tasks", []byte(`{"task_id":"task-shutdown","session_id":"s1","instruction":"长任务"}`))
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	waitTaskStatus(t, ts.URL, "task-shutdown", contract.TaskRunning)
+
+	s.Shutdown()
+	waitTaskStatus(t, ts.URL, "task-shutdown", contract.TaskCancelled)
+}
+
+func TestSSEBufferOverflowBounded(t *testing.T) {
+	s := newTestServer(t)
+	s.Log = logx.New(io.Discard)
+	ctx, cancel := context.WithCancel(context.Background())
+	rt := &runningTask{cancel: cancel}
+	for i := 0; i < maxEventsPerTask+50; i++ {
+		s.emit(rt, "overflow-task", agent.Event{Type: "step", TaskID: "overflow-task", StepSeq: i, Message: "x"})
+	}
+	rt.mu.Lock()
+	n, ov := len(rt.events), rt.overflow
+	rt.mu.Unlock()
+	if n != maxEventsPerTask || !ov || ctx.Err() == nil {
+		t.Fatalf("expected bounded %d events, overflow and cancel; got n=%d overflow=%v err=%v", maxEventsPerTask, n, ov, ctx.Err())
 	}
 }

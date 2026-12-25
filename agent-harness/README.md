@@ -1,6 +1,6 @@
 # AgentHarness
 
-分支 `rom/dev/agent-harness-go` 承载 **AgentHarness**：基于 Go 的 Agent 运行时与评测平台（个人求职练手项目，网页是第一个 tool adapter）。
+分支 `rom/dev/agent-harness` 承载 **AgentHarness**：基于 Go 的 Agent 运行时与评测平台（个人求职练手项目，网页是第一个 tool adapter）。
 
 本目录 `agent-harness/` 是项目的实际根目录，与仓库根 `StarAgent/` 分离：仓库根仅保留 `.gitignore`、`LICENSE`、`README.md`（代码提交 commit 模板），全部代码、文档与客户端均在本目录下。
 
@@ -10,6 +10,7 @@
 - 零外部缓存中间件：不做 Redis/MQ，限流用 `x/time/rate` + 有界信号量，状态与 trace 用内存态 + SQLite；本地 Docker 仅可选运行 Ollama 等模型服务
 - 服务端全 Go（`server/go.mod` 声明 1.23.2，由 toolchain 自动切换），无 Python 运行依赖；本地 Ollama 3B 与远程 OpenAI 兼容 API 按 `ModelRouter` 分层路由
 - 核心能力：手写 Planner-Executor-Verifier 状态机、MCP 工具契约、上下文工程、三维限流、预算预扣与幂等结算、四重预算熔断、逐步 trace 回放、40 条评测集回归与三档 A/B
+- 企业级工程能力：结构化 JSON 日志与 `X-Request-ID` 关联、统一错误码、恒定时间 token 比较、请求体与入参校验、客户端预算提权防护、SSE 缓冲硬上限、优雅关闭、`/healthz?probe=ready` readiness 探针、CI 双端门禁
 
 ## 目录结构
 
@@ -34,7 +35,8 @@ StarAgent/                      仓库根（仅 .gitignore / LICENSE / README.md
     │   ├── internal/executor/  go-rod/rod 受控浏览器池
     │   ├── internal/tools/     mcp-go 工具层
     │   ├── internal/agent/     状态机 + 上下文工程 + PolicyGuard
-    │   ├── internal/server/    net/http + SSE 接入层
+    │   ├── internal/server/    net/http + SSE 接入层、中间件与指标
+    │   ├── internal/logx/      JSON 结构化日志
     │   ├── eval/               表驱动 EvalRunner 与 40 条评测集
     │   └── fixtures/           7 个自建测试 H5 页面
     └── clients/                客户端（与 server/ 平级）
@@ -61,6 +63,7 @@ go run ./cmd/server                        # 需本机有 Chromium
 
 | 接口 | 说明 |
 |---|---|
+| `GET /healthz?probe=ready` | 存活/就绪探针；`ready` 模式检查 SQLite，异常返回 `503` |
 | `POST /tasks` | 提交任务（幂等 `task_id`），返回 `202`；已存在返回 `200` 幂等结果 |
 | `GET /tasks?limit=20` | 历史任务列表（叠加内存实时态） |
 | `GET /tasks/{id}` | 单个任务状态与结果 |
@@ -98,3 +101,7 @@ go run ./cmd/bench -requests 64 -concurrency 16 -max-concurrent 32 -out ./data/b
 ```
 
 输出成功率、限流拒绝数、吞吐、P50/P95/P99 延迟与 `/metrics` 水位；stub 模式数字仅反映接入层与治理链路，不含真实模型与浏览器耗时。
+
+## 客户端交互（PC 扩展 / 移动端 H5）
+
+两端共用同一套设计系统与 HTTP+SSE 契约：深浅主题、连接就绪探针、token 显隐、字数统计与快捷示例、提交加载态、`Ctrl+Enter` 提交、结构化日志与时间标签、自动滚动/复制/清空、`/usage` 成本与预算进度条、历史搜索与状态筛选、trace 一键回看、Toast 反馈与键盘可达。PC 端 `manifest.json` 要求 Chrome ≥ 114；移动端支持 `window.HarnessBridge.getConfig()` 注入本机地址与 token。

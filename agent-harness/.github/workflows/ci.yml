@@ -1,4 +1,4 @@
-name: Go CI
+name: AgentHarness CI
 
 on:
   push:
@@ -24,3 +24,21 @@ jobs:
         run: go run ./cmd/eval -stub -policy hybrid -db ""
       - name: Local concurrency bench self-check
         run: go run ./cmd/bench -requests 16 -concurrency 4 -max-concurrent 8
+
+  ui-check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agent-harness
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Frontend JS syntax check
+        run: |
+          node --check clients/pc-extension/sidepanel.js
+          node --check clients/pc-extension/background.js
+          node --check clients/mobile-webview/app.js
+      - name: Manifest JSON validation
+        run: node -e "JSON.parse(require('fs').readFileSync('clients/pc-extension/manifest.json','utf8'))"

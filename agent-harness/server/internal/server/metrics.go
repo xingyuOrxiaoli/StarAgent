@@ -63,6 +63,13 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 	if s.Cfg != nil {
 		profiling = map[string]any{"enabled": s.Cfg.Pprof.Enabled, "addr": s.Cfg.Pprof.Addr}
 	}
+	clusterInfo := map[string]any{"mode": "single", "replica_id": ""}
+	if s.Cluster != nil {
+		clusterInfo = map[string]any{
+			"mode": "cluster", "replica_id": s.Cluster.ReplicaID,
+			"lease_ttl_sec": int(s.Cluster.LeaseTTL / time.Second),
+		}
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"service": "AgentHarness",
@@ -90,6 +97,7 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 			"cap_cost_cny":  remoteCapCost,
 			"exhausted":     exhausted,
 		},
+		"cluster": clusterInfo,
 		"ledger": map[string]any{
 			"tasks":           ledger.Tasks,
 			"settled":         ledger.Settled,

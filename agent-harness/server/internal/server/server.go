@@ -55,11 +55,13 @@ type Server struct {
 	Router  *model.Router
 	Exec    executor.Executor
 
-	mu        sync.Mutex
-	tasks     map[string]*runningTask
-	stats     runtimeStats
-	Log       *logx.Logger
-	startedAt time.Time
+	mu            sync.Mutex
+	tasks         map[string]*runningTask
+	stats         runtimeStats
+	Log           *logx.Logger
+	startedAt     time.Time
+	Cluster       *ClusterHooks
+	clusterCancel context.CancelFunc
 }
 
 func (s *Server) logger() *logx.Logger {
@@ -98,6 +100,9 @@ func NewWithLedger(cfg *config.Config, st store.TaskStore, router *model.Router,
 
 // Shutdown cancels all running tasks so graceful HTTP shutdown is bounded.
 func (s *Server) Shutdown() {
+	if s.clusterCancel != nil {
+		s.clusterCancel()
+	}
 	s.mu.Lock()
 	tasks := make([]*runningTask, 0, len(s.tasks))
 	for _, rt := range s.tasks {
@@ -145,6 +150,10 @@ func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
 // emit appends one SSE event with a hard per-task memory bound.
 // On overflow the task is cancelled and flagged so the terminal state is failed.
 func (s *Server) emit(rt *runningTask, taskID string, e agent.Event) {
+	if s.Cluster != nil && s.Cluster.Bus != nil {
+		_, _ = s.Cluster.Bus.AppendEvent(context.Background(), taskID, e)
+		return
+	}
 	rt.mu.Lock()
 	b, _ := json.Marshal(e)
 	if len(rt.events) < maxEventsPerTask && rt.bytes+len(b) <= maxEventBytesPerTask {
@@ -193,6 +202,12 @@ func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
 		if err := s.Store.Ping(); err != nil {
 			writeErr(w, http.StatusServiceUnavailable, "store unavailable: "+err.Error())
 			return
+		}
+		if s.Cluster != nil && s.Cluster.Bus != nil {
+			if err := s.Cluster.Bus.Ping(r.Context()); err != nil {
+				writeErr(w, http.StatusServiceUnavailable, "redis unavailable: "+err.Error())
+				return
+			}
 		}
 		resp["ready"] = true
 	}
@@ -286,6 +301,10 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		rec, err := s.Store.GetTask(req.TaskID)
 		if err == nil {
 			release()
+			if s.Cluster != nil && (rec.Status == contract.TaskRunning || rec.Status == contract.TaskCreated) {
+				writeJSON(w, http.StatusOK, map[string]string{"task_id": req.TaskID, "status": "already_running"})
+				return
+			}
 			writeJSON(w, http.StatusOK, map[string]string{
 				"task_id": req.TaskID, "status": rec.Status, "result": rec.Result, "idempotent": "true",
 			})
@@ -301,7 +320,22 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		_ = s.Store.UpdateTaskStatus(req.TaskID, contract.TaskRunning, "")
+		if s.Cluster != nil {
+			// Only one replica may win the owner lease; loser releases its admission slot.
+			acquired, err := s.Cluster.Leases.TryAcquireLease(context.Background(), req.TaskID, s.Cluster.ReplicaID, s.Cluster.LeaseTTL)
+			if err != nil {
+				release()
+				writeErr(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			if !acquired {
+				release()
+				writeJSON(w, http.StatusOK, map[string]string{"task_id": req.TaskID, "status": "already_running"})
+				return
+			}
+		} else {
+			_ = s.Store.UpdateTaskStatus(req.TaskID, contract.TaskRunning, "")
+		}
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -327,6 +361,13 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		Admitted: true,
 		Emit:     func(e agent.Event) { s.emit(rt, req.TaskID, e) },
 	}
+	if s.Cluster != nil {
+		if st, ok := s.Store.(interface {
+			Status(context.Context, string) (string, error)
+		}); ok {
+			loop.StatusCheck = func(id string) (string, error) { return st.Status(context.Background(), id) }
+		}
+	}
 	go func() {
 		defer release()
 		defer cancel()
@@ -336,6 +377,9 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		rt.finishedAt = time.Now()
 		overflow := rt.overflow
 		rt.mu.Unlock()
+		if s.Cluster != nil && s.Cluster.Bus != nil {
+			_ = s.Cluster.Bus.Finish(context.Background(), req.TaskID)
+		}
 		switch {
 		case overflow:
 			s.stats.failed.Add(1)
@@ -347,6 +391,8 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			if s.Store != nil {
 				_ = s.Store.UpdateTaskStatus(req.TaskID, contract.TaskCancelled, "cancelled by user")
 			}
+		case errors.Is(runErr, agent.ErrCancelled):
+			s.stats.cancelled.Add(1)
 		case runErr != nil:
 			s.stats.failed.Add(1)
 		default:
@@ -362,6 +408,10 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 // Disconnecting one subscriber never cancels the task; use POST /tasks/{id}/cancel for that.
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	s.sweepTasks()
+	if s.Cluster != nil && s.Cluster.Bus != nil {
+		s.eventsCluster(w, r, r.PathValue("id"))
+		return
+	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeErr(w, http.StatusInternalServerError, "streaming unsupported")
@@ -539,6 +589,10 @@ func (s *Server) usage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) cancel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if s.Cluster != nil {
+		s.cancelCluster(w, r, id)
+		return
+	}
 	s.mu.Lock()
 	rt, exists := s.tasks[id]
 	s.mu.Unlock()

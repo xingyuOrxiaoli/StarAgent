@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -15,6 +16,9 @@ import (
 	"github.com/xingyuOrxiaoli/StarAgent/internal/store"
 	"github.com/xingyuOrxiaoli/StarAgent/internal/tools"
 )
+
+// ErrCancelled signals a cluster-level cancellation observed via persisted status.
+var ErrCancelled = errors.New("task cancelled")
 
 // Event is pushed to subscribers via SSE. It is progress visualization, not the product output.
 type Event struct {
@@ -39,6 +43,9 @@ type Loop struct {
 	Store    store.TaskStore
 	Emit     Emitter
 	Admitted bool // true when the HTTP layer already holds a PreAdmit lease
+	// StatusCheck is optional cluster-mode fallback for cross-replica cancellation
+	// when a Pub/Sub cancel message is missed.
+	StatusCheck func(taskID string) (string, error)
 }
 
 func (l *Loop) emit(e Event) {
@@ -81,6 +88,11 @@ func (l *Loop) Run(ctx context.Context, req contract.TaskRequest) (string, error
 	var final string
 	stepSeq := 0
 	for {
+		if l.StatusCheck != nil {
+			if status, err := l.StatusCheck(req.TaskID); err == nil && status == contract.TaskCancelled {
+				return "", ErrCancelled
+			}
+		}
 		stepSeq++
 		diff := cb.ObserveDiff(snap)
 		prompt := cb.Build(req, diff)

@@ -7,7 +7,7 @@
 项目内部采用**平级多目录拆分**：`server/` 是 Go 服务端，`clients/` 是前端/客户端，两端通过本机 HTTP + SSE 契约解耦，各自独立演进。
 
 - 全本地运行：`127.0.0.1:8080`，零服务器费用；API Key 只走本机 `server/.env`
-- 零外部缓存中间件：不做 Redis/MQ，限流用 `x/time/rate` + 有界信号量，状态与 trace 用内存态 + SQLite；本地 Docker 仅可选运行 Ollama 等模型服务
+- 单机默认零外部缓存：不做 Redis/MQ，限流用 `x/time/rate` + 有界信号量，状态与 trace 用内存态 + SQLite；本地 Docker 仅可选运行 Ollama 等模型服务。跨副本集群模式为显式可选后端，复用本机 Docker 的 Redis 6379 + PostgreSQL 5433，仍全回环、零云服务费用
 - 服务端全 Go（`server/go.mod` 声明 1.23.2，由 toolchain 自动切换），无 Python 运行依赖；本地 Ollama 3B 与远程 OpenAI 兼容 API 按 `ModelRouter` 分层路由
 - 核心能力：手写 Planner-Executor-Verifier 状态机、MCP 工具契约、上下文工程、三维限流、预算预扣与幂等结算、四重预算熔断、逐步 trace 回放、40 条评测集回归与三档 A/B
 - 企业级工程能力：结构化 JSON 日志与 `X-Request-ID` 关联、统一错误码、恒定时间 token 比较、请求体与入参校验、客户端预算提权防护、SSE 缓冲硬上限、`Ledger.tasks` TTL 回收与容量上限、独立回环 `pprof` 剖析、优雅关闭、`/healthz?probe=ready` readiness 探针、CI 双端门禁
@@ -18,7 +18,7 @@
 StarAgent/                      仓库根（仅 .gitignore / LICENSE / README.md）
 └── agent-harness/              项目根目录（本 README 所在目录）
     ├── README.md               项目总入口
-    ├── docs/                   00-05 方案文档与落地进度
+    ├── docs/                   00-06 方案文档、落地进度与集群化设计
     ├── .github/workflows/ci.yml CI 定义（working-directory: agent-harness/server）
     ├── server/                 Go 服务端（独立 Go module）
     │   ├── go.mod / go.sum
@@ -26,6 +26,8 @@ StarAgent/                      仓库根（仅 .gitignore / LICENSE / README.md
     │   ├── cmd/server/         服务入口
     │   ├── cmd/eval/           三档 A/B 评测入口
     │   ├── cmd/bench/          本地并发压测入口
+    │   ├── cmd/gateway/        本地回环集群网关（会话一致性哈希 / 探活 / SSE 透传）
+    │   ├── scripts/            cluster-local.sh 三副本一键启动
     │   ├── internal/contract/  三端共享 PageSnapshot / Action JSON Schema
     │   ├── internal/config/    本机配置与 .env 加载
     │   ├── internal/model/     OpenAI 兼容 Client + ModelRouter
@@ -36,6 +38,10 @@ StarAgent/                      仓库根（仅 .gitignore / LICENSE / README.md
     │   ├── internal/tools/     mcp-go 工具层
     │   ├── internal/agent/     状态机 + 上下文工程 + PolicyGuard
     │   ├── internal/server/    net/http + SSE 接入层、中间件与指标
+    │   ├── internal/pgstore/   PostgreSQL 共享持久层与任务租约（集群模式）
+    │   ├── internal/clusterledger/ PG 事务幂等账本（集群模式）
+    │   ├── internal/clusterlimit/  Redis Lua 三维限流（集群模式）
+    │   ├── internal/clusterbus/    Redis 取消广播与 SSE Streams（集群模式）
     │   ├── internal/logx/      JSON 结构化日志
     │   ├── eval/               表驱动 EvalRunner 与 40 条评测集
     │   └── fixtures/           7 个自建测试 H5 页面
@@ -86,6 +92,21 @@ go tool pprof "http://127.0.0.1:6060/debug/pprof/profile?seconds=30"          # 
 go tool pprof "http://127.0.0.1:6060/debug/pprof/heap?gc=1"                   # 堆内存
 curl "http://127.0.0.1:6060/debug/pprof/goroutine?debug=1&token=$HARNESS_LOCAL_TOKEN"
 ```
+
+## 跨副本集群模式（可选）
+
+`cluster.enabled=false` 时是完全零 Redis 的单机运行时；设为 `true` 后复用本机 Docker 的 Redis 6379（协调面：Lua 三维限流、租约、取消广播、SSE Streams）与 PostgreSQL 5433（持久面：任务/trace/幂等账本/全局远程预算），客户端契约与 429/usage/trace 完全不变。`config.Validate` 强制所有地址仅回环，DSN 只从 `.env` 的 `HARNESS_POSTGRES_DSN` 读取：
+
+```bash
+cd agent-harness/server
+export HARNESS_POSTGRES_DSN='postgres://<user>:<pass>@127.0.0.1:5433/postgres?sslmode=disable'
+export HARNESS_LOCAL_TOKEN='change-me-local-token'
+./scripts/cluster-local.sh          # 3 副本 8081-8083 + 网关 8080，pprof 6061-6063
+curl http://127.0.0.1:8080/gateway/healthz
+HARNESS_TEST_POSTGRES_DSN="$HARNESS_POSTGRES_DSN" go test -tags=integration -p 1 ./... -count=1
+```
+
+实测（真实 Redis/PG，64 并发 / `max_concurrent=8`）：`accepted=8`、`429=56`、`max_inflight=8`、零租约泄漏、每任务恰 1 条 trace；设计、分期与边界详见 `docs/06-跨副本集群化方案.md`。
 
 ## 三档 A/B 评测
 

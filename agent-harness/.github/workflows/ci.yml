@@ -42,3 +42,33 @@ jobs:
           node --check clients/mobile-webview/app.js
       - name: Manifest JSON validation
         run: node -e "JSON.parse(require('fs').readFileSync('clients/pc-extension/manifest.json','utf8'))"
+
+  cluster-integration:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agent-harness/server
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5433:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      HARNESS_TEST_POSTGRES_DSN: postgres://postgres:postgres@127.0.0.1:5433/postgres?sslmode=disable
+      HARNESS_TEST_REDIS_ADDR: 127.0.0.1:6379
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.2'
+      - name: Cluster integration tests (real Redis + PostgreSQL)
+        run: go test -tags=integration -p 1 ./... -count=1

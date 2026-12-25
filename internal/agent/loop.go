@@ -1,0 +1,247 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/xingyuOrxiaoli/StarAgent/internal/budget"
+	"github.com/xingyuOrxiaoli/StarAgent/internal/contract"
+	"github.com/xingyuOrxiaoli/StarAgent/internal/executor"
+	"github.com/xingyuOrxiaoli/StarAgent/internal/model"
+	"github.com/xingyuOrxiaoli/StarAgent/internal/ratelimit"
+	"github.com/xingyuOrxiaoli/StarAgent/internal/store"
+	"github.com/xingyuOrxiaoli/StarAgent/internal/tools"
+)
+
+// Event is pushed to subscribers via SSE. It is progress visualization, not the product output.
+type Event struct {
+	Type    string `json:"type"` // step | snapshot | result | error
+	TaskID  string `json:"task_id"`
+	StepSeq int    `json:"step_seq"`
+	Phase   string `json:"phase,omitempty"`
+	Message string `json:"message,omitempty"`
+	Result  string `json:"result,omitempty"`
+}
+
+// Emitter delivers events to SSE subscribers; nil is allowed for batch eval.
+type Emitter func(Event)
+
+// Loop is a hand-written Planner-Executor-Verifier state machine.
+// Control flow (cancel, budget, trace, idempotency) stays explicit rather than hidden in a framework.
+type Loop struct {
+	Router  *model.Router
+	Exec    executor.Executor
+	Ledger  *budget.Ledger
+	Limiter *ratelimit.Limiter
+	Store   *store.Store
+	Emit    Emitter
+}
+
+func (l *Loop) emit(e Event) {
+	if l.Emit != nil {
+		l.Emit(e)
+	}
+}
+
+// Run executes one task from start to terminal state (result or circuit break).
+func (l *Loop) Run(ctx context.Context, req contract.TaskRequest) (string, error) {
+	if req.TaskID == "" {
+		return "", fmt.Errorf("task_id required for idempotency")
+	}
+	if req.Budget.MaxSteps <= 0 {
+		req.Budget = contract.DefaultBudget()
+	}
+	if err := l.Ledger.Reserve(req.TaskID, req.Budget); err != nil {
+		return "", err
+	}
+	release, err := l.Limiter.AcquireTask(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	if err := l.Limiter.AllowModelCall(ctx, 1000); err != nil {
+		return "", err
+	}
+	if l.Store != nil {
+		if err := l.Store.CreateTask(req); err != nil {
+			return "", err
+		}
+	}
+
+	guard := NewPolicyGuard()
+	cb := NewContextBuilder(6000)
+	snap, err := l.Exec.Snapshot(ctx, req.TaskID, req.SessionID)
+	if err != nil {
+		return "", l.fail(req.TaskID, err)
+	}
+
+	var final string
+	stepSeq := 0
+	for {
+		stepSeq++
+		diff := cb.ObserveDiff(snap)
+		prompt := cb.Build(req, diff)
+
+		mreq := model.Request{
+			Role: model.RolePlan,
+			Messages: []model.Message{
+				{Role: "system", Content: "你是 AgentHarness 的规划执行器。基于结构化页面快照与稳定 ref 决策，输出 tool_calls。不确定或遇到登录/验证码时调用 ask_human。"},
+				{Role: "user", Content: prompt},
+			},
+			Tools: toolSpecsForModel(),
+		}
+		start := time.Now()
+		resp, merr := l.Router.Chat(ctx, mreq)
+		if merr != nil {
+			return "", l.fail(req.TaskID, merr)
+		}
+		charge, cerr := l.Ledger.Charge(req.TaskID, stepSeq, resp.TokensIn, resp.TokensOut, resp.CostCNY, resp.Route == "remote")
+		if cerr != nil {
+			return "", l.fail(req.TaskID, cerr)
+		}
+
+		step := contract.StepTrace{
+			TaskID: req.TaskID, StepSeq: stepSeq, Phase: "plan",
+			SnapshotDigest: snap.StateHash, Decision: resp.Content,
+			Model: resp.Model, Route: resp.Route,
+			TokensIn: resp.TokensIn, TokensOut: resp.TokensOut, CostCNY: resp.CostCNY,
+			DurationMS: time.Since(start).Milliseconds(),
+		}
+		if l.Store != nil {
+			_ = l.Store.AppendStep(step)
+		}
+		l.emit(Event{Type: "step", TaskID: req.TaskID, StepSeq: stepSeq, Phase: "plan",
+			Message: fmt.Sprintf("第 %d 步 · %s · token=%d · ¥%.4f", stepSeq, resp.Route, charge.TokensUsed, charge.CostCNY)})
+
+		if charge.Exceeded {
+			v := GuardVerdict{Stop: true, Reason: charge.Reason, Action: "circuit_break"}
+			final = FinishResult(v, stepSeq)
+			break
+		}
+
+		// Verifier: empty tool calls means the model produced a terminal text answer.
+		if len(resp.ToolCalls) == 0 {
+			final = l.verifyResult(resp.Content, stepSeq)
+			break
+		}
+
+		call := resp.ToolCalls[0]
+		args := map[string]any{}
+		_ = json.Unmarshal([]byte(call.Arguments), &args)
+		action := parseAction(call.Name, args)
+
+		// PolicyGuard runs before execution so a bad step never touches the browser.
+		v := guard.Check(req, charge, snap, action)
+		if v.Stop {
+			final = FinishResult(v, stepSeq)
+			cb.AppendFailure(v.Reason)
+			break
+		}
+
+		cb.AppendAction(fmt.Sprintf("%s(%s)", call.Name, call.Arguments))
+		next, aerr := l.dispatch(ctx, req, call.Name, args, action)
+		if aerr != nil {
+			var te *contract.ToolError
+			if ok := asToolError(aerr, &te); ok && te.Class == contract.ErrNeedHuman {
+				final = FinishResult(GuardVerdict{Stop: true, Reason: "NEED_HUMAN", Action: "human_takeover"}, stepSeq)
+				break
+			}
+			cb.AppendFailure(aerr.Error())
+			snap, _ = l.Exec.Snapshot(ctx, req.TaskID, req.SessionID)
+			continue
+		}
+		if next != nil {
+			snap = next
+		}
+		l.emit(Event{Type: "snapshot", TaskID: req.TaskID, StepSeq: stepSeq,
+			Message: fmt.Sprintf("url=%s state=%s", snap.URL, snap.StateHash)})
+
+		if call.Name == "finish" {
+			final = l.verifyResult(strArg(args, "result"), stepSeq)
+			break
+		}
+	}
+
+	if l.Store != nil {
+		_ = l.Store.UpdateTaskStatus(req.TaskID, "finished", final)
+	}
+	_, _ = l.Ledger.Settle(req.TaskID)
+	l.emit(Event{Type: "result", TaskID: req.TaskID, Result: final})
+	return final, nil
+}
+
+func (l *Loop) dispatch(ctx context.Context, req contract.TaskRequest, name string, args map[string]any, action contract.Action) (*contract.PageSnapshot, error) {
+	switch name {
+	case "observe":
+		return l.Exec.Snapshot(ctx, req.TaskID, req.SessionID)
+	case "act":
+		return l.Exec.Act(ctx, action, req.TaskID, req.SessionID)
+	case "search_knowledge":
+		return nil, nil
+	case "ask_human":
+		return nil, &contract.ToolError{Class: contract.ErrNeedHuman, Code: "ASK_HUMAN", Message: strArg(args, "question")}
+	case "finish":
+		return nil, nil
+	default:
+		return nil, &contract.ToolError{Class: contract.ErrNonRetryable, Code: "UNKNOWN_TOOL", Message: name}
+	}
+}
+
+// verifyResult is the Verifier's rule-based terminal check.
+func (l *Loop) verifyResult(text string, steps int) string {
+	if strings.TrimSpace(text) == "" {
+		return FinishResult(GuardVerdict{Stop: true, Reason: "EMPTY_RESULT", Action: "circuit_break"}, steps)
+	}
+	return fmt.Sprintf("任务完成（%d 步）：%s", steps, text)
+}
+
+func (l *Loop) fail(taskID string, err error) error {
+	if l.Store != nil {
+		_ = l.Store.UpdateTaskStatus(taskID, "failed", err.Error())
+	}
+	l.emit(Event{Type: "error", TaskID: taskID, Message: err.Error()})
+	return err
+}
+
+func toolSpecsForModel() []model.ToolSpec {
+	var out []model.ToolSpec
+	for _, m := range tools.ToolSpecs() {
+		out = append(out, model.ToolSpec{
+			Name:        m["name"].(string),
+			Description: m["description"].(string),
+			Parameters:  m["parameters"].(map[string]any),
+		})
+	}
+	return out
+}
+
+func parseAction(name string, args map[string]any) contract.Action {
+	if name != "act" {
+		return contract.Action{}
+	}
+	return contract.Action{
+		Type:           contract.ActionType(strArg(args, "type")),
+		Ref:            strArg(args, "ref"),
+		Value:          strArg(args, "value"),
+		URL:            strArg(args, "url"),
+		RequireConfirm: args["require_confirm"] == true,
+	}
+}
+
+func strArg(args map[string]any, key string) string {
+	if v, ok := args[key].(string); ok {
+		return v
+	}
+	return ""
+}
+
+func asToolError(err error, target **contract.ToolError) bool {
+	if e, ok := err.(*contract.ToolError); ok {
+		*target = e
+		return true
+	}
+	return false
+}

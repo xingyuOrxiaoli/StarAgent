@@ -3,43 +3,67 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
+
+	"github.com/xingyuOrxiaoli/StarAgent/internal/budget"
+	"github.com/xingyuOrxiaoli/StarAgent/internal/config"
+	"github.com/xingyuOrxiaoli/StarAgent/internal/executor"
+	"github.com/xingyuOrxiaoli/StarAgent/internal/model"
+	"github.com/xingyuOrxiaoli/StarAgent/internal/server"
+	"github.com/xingyuOrxiaoli/StarAgent/internal/store"
 )
 
 func main() {
-	addr := os.Getenv("HARNESS_ADDR")
-	if addr == "" {
-		addr = "127.0.0.1:8080"
+	cfg, err := config.Load("configs/local.yaml")
+	if err != nil {
+		log.Fatalf("load config: %v", err)
 	}
+	st, err := store.Open(cfg.Storage.SQLitePath)
+	if err != nil {
+		log.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"status": "ok",
-			"service": "AgentHarness",
-		})
-	})
+	remote := model.NewOpenAIClient(cfg.Model.Remote.BaseURL, cfg.Model.Remote.APIKey, cfg.Model.Remote.Model, "remote")
+	remote.PriceCNYPer1MIn = 1.0  // 参考单价，按实际供应商调整
+	remote.PriceCNYPer1MOut = 2.0
+	local := model.NewOpenAIClient(cfg.Model.Local.BaseURL, cfg.Model.Local.APIKey, cfg.Model.Local.Model, "local")
 
-	srv := &http.Server{Addr: addr, Handler: mux}
+	ledger := budget.NewLedger(200000, 5.0)
+	router := model.NewRouter(local, remote, cfg.Model.Policy, ledger)
+
+	pool, err := executor.NewPool(1)
+	if err != nil {
+		log.Fatalf("start controlled Chromium: %v", err)
+	}
+	defer pool.Close()
+
+	srv := server.New(cfg, st, router, pool)
+	srv.Ledger = ledger
+	srv.Router = router
+
+	httpSrv := &http.Server{
+		Addr:         cfg.Server.Addr,
+		Handler:      srv.Handler(),
+		ReadTimeout:  time.Duration(cfg.Server.ReadTimeoutSec) * time.Second,
+		WriteTimeout: time.Duration(cfg.Server.WriteTimeoutSec) * time.Second,
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = srv.Shutdown(shutdownCtx)
+		_ = httpSrv.Shutdown(shutdownCtx)
 	}()
 
-	log.Printf("AgentHarness listening on %s", addr)
-	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	log.Printf("AgentHarness listening on %s (policy=%s)", cfg.Server.Addr, cfg.Model.Policy)
+	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("server error: %v", err)
 	}
 }

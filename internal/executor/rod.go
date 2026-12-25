@@ -165,6 +165,33 @@ func (p *Pool) Close() {
 	_ = p.browser.Close()
 }
 
+// Snapshot implements Executor by leasing a driver for one observation.
+func (p *Pool) Snapshot(ctx context.Context, taskID, sessionID string) (*contract.PageSnapshot, error) {
+	d, release, err := p.Take(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return d.Snapshot(ctx, taskID, sessionID)
+}
+
+// Act implements Executor by leasing a driver for one action + re-snapshot.
+func (p *Pool) Act(ctx context.Context, action contract.Action, taskID, sessionID string) (*contract.PageSnapshot, error) {
+	d, release, err := p.Take(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if d.last == nil {
+		if _, err := d.Snapshot(ctx, taskID, sessionID); err != nil {
+			return nil, err
+		}
+	}
+	return d.Act(ctx, action, taskID, sessionID)
+}
+
+var _ Executor = (*Pool)(nil)
+
 // NormalizeURL blocks dangerous schemes before any goto.
 func NormalizeURL(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)

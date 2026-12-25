@@ -100,6 +100,26 @@ type TaskRequest struct {
 	CreatedAt   time.Time  `json:"created_at"`
 }
 
+// Task status values persisted in SQLite and exposed by the client control plane.
+const (
+	TaskCreated   = "created"
+	TaskRunning   = "running"
+	TaskSucceeded = "succeeded"
+	TaskFailed    = "failed"
+	TaskCancelled = "cancelled"
+)
+
+// TaskRecord is the persisted task view used by status and history endpoints.
+type TaskRecord struct {
+	TaskID      string    `json:"task_id"`
+	SessionID   string    `json:"session_id"`
+	Instruction string    `json:"instruction"`
+	Status      string    `json:"status"`
+	Result      string    `json:"result,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
 // StepTrace is the atomic replay unit; (task_id, step_seq) is the idempotency key.
 type StepTrace struct {
 	TaskID         string     `json:"task_id"`

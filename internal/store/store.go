@@ -96,6 +96,63 @@ func (s *Store) UpdateTaskStatus(taskID, status, result string) error {
 	return err
 }
 
+// GetTask returns one persisted task. sql.ErrNoRows means the task does not exist.
+func (s *Store) GetTask(taskID string) (*contract.TaskRecord, error) {
+	var r contract.TaskRecord
+	var created, updated string
+	err := s.db.QueryRow(
+		`SELECT task_id, session_id, instruction, status, COALESCE(result,''), created_at, updated_at
+		 FROM tasks WHERE task_id=?`, taskID,
+	).Scan(&r.TaskID, &r.SessionID, &r.Instruction, &r.Status, &r.Result, &created, &updated)
+	if err != nil {
+		return nil, err
+	}
+	r.CreatedAt, err = time.Parse(time.RFC3339Nano, created)
+	if err != nil {
+		return nil, fmt.Errorf("parse created_at: %w", err)
+	}
+	r.UpdatedAt, err = time.Parse(time.RFC3339Nano, updated)
+	if err != nil {
+		return nil, fmt.Errorf("parse updated_at: %w", err)
+	}
+	return &r, nil
+}
+
+// ListTasks returns the most recent tasks ordered by creation time descending.
+func (s *Store) ListTasks(limit int) ([]contract.TaskRecord, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	rows, err := s.db.Query(
+		`SELECT task_id, session_id, instruction, status, COALESCE(result,''), created_at, updated_at
+		 FROM tasks ORDER BY created_at DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []contract.TaskRecord
+	for rows.Next() {
+		var r contract.TaskRecord
+		var created, updated string
+		if err := rows.Scan(&r.TaskID, &r.SessionID, &r.Instruction, &r.Status, &r.Result, &created, &updated); err != nil {
+			return nil, err
+		}
+		r.CreatedAt, err = time.Parse(time.RFC3339Nano, created)
+		if err != nil {
+			return nil, fmt.Errorf("parse created_at: %w", err)
+		}
+		r.UpdatedAt, err = time.Parse(time.RFC3339Nano, updated)
+		if err != nil {
+			return nil, fmt.Errorf("parse updated_at: %w", err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // AppendStep writes one StepTrace idempotently by (task_id, step_seq).
 func (s *Store) AppendStep(step contract.StepTrace) error {
 	payload, err := json.Marshal(step)

@@ -154,3 +154,12 @@ func (l *Ledger) RemoteExhausted() bool {
 	return (l.RemoteTokenCap > 0 && l.RemoteTokenUse >= l.RemoteTokenCap) ||
 		(l.RemoteCostCap > 0 && l.RemoteCostUse >= l.RemoteCostCap)
 }
+
+// GlobalUsage returns the global remote-channel budget state for diagnostics.
+func (l *Ledger) GlobalUsage() (usedTokens, capTokens int, usedCost, capCost float64, exhausted bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.RemoteTokenUse, l.RemoteTokenCap, l.RemoteCostUse, l.RemoteCostCap,
+		(l.RemoteTokenCap > 0 && l.RemoteTokenUse >= l.RemoteTokenCap) ||
+			(l.RemoteCostCap > 0 && l.RemoteCostUse >= l.RemoteCostCap)
+}

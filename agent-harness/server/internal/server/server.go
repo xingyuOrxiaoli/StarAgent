@@ -48,6 +48,7 @@ type Server struct {
 
 	mu    sync.Mutex
 	tasks map[string]*runningTask
+	stats runtimeStats
 }
 
 // New constructs the HTTP server with a lazy browser pool if no executor is supplied.
@@ -67,6 +68,7 @@ func New(cfg *config.Config, st *store.Store, router *model.Router, exec executo
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.withAuth(s.healthz))
+	mux.HandleFunc("GET /metrics", s.withAuth(s.metrics))
 	mux.HandleFunc("POST /tasks", s.withAuth(s.createTask))
 	mux.HandleFunc("GET /tasks", s.withAuth(s.listTasks))
 	mux.HandleFunc("GET /tasks/{id}", s.withAuth(s.getTask))
@@ -201,16 +203,25 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	go func() {
 		defer cancel()
-		_, _ = loop.Run(ctx, req)
+		_, runErr := loop.Run(ctx, req)
 		rt.mu.Lock()
 		rt.done = true
 		rt.finishedAt = time.Now()
 		rt.mu.Unlock()
-		if ctx.Err() != nil && s.Store != nil {
-			_ = s.Store.UpdateTaskStatus(req.TaskID, contract.TaskCancelled, "cancelled by user")
+		switch {
+		case ctx.Err() != nil:
+			s.stats.cancelled.Add(1)
+			if s.Store != nil {
+				_ = s.Store.UpdateTaskStatus(req.TaskID, contract.TaskCancelled, "cancelled by user")
+			}
+		case runErr != nil:
+			s.stats.failed.Add(1)
+		default:
+			s.stats.succeeded.Add(1)
 		}
 	}()
 
+	s.stats.submitted.Add(1)
 	writeJSON(w, http.StatusAccepted, map[string]string{"task_id": req.TaskID, "status": "accepted"})
 }
 

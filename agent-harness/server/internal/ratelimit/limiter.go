@@ -69,3 +69,10 @@ func (l *Limiter) InFlight() int {
 	defer l.mu.Unlock()
 	return len(l.sema)
 }
+
+// Limits returns the configured RPM/TPM/concurrency ceilings for diagnostics.
+func (l *Limiter) Limits() (float64, int, int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return float64(l.rpm.Limit()) * 60, int(l.tpm.Limit() * 60), cap(l.sema)
+}

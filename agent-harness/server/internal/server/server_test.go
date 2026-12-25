@@ -269,3 +269,51 @@ func TestSubscriberDisconnectDoesNotCancelAndExplicitCancelWorks(t *testing.T) {
 	resp.Body.Close()
 	waitTaskStatus(t, ts.URL, "task-cancel", contract.TaskCancelled)
 }
+
+func TestMetricsEndpoint(t *testing.T) {
+	s := newTestServer(t)
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+
+	resp := doAuth(t, http.MethodGet, ts.URL+"/metrics", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+	var before struct {
+		Tasks map[string]any `json:"tasks"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&before)
+	resp.Body.Close()
+	if before.Tasks["submitted"] != float64(0) {
+		t.Fatalf("expected zero submitted, got %+v", before.Tasks)
+	}
+
+	resp = doAuth(t, http.MethodPost, ts.URL+"/tasks", []byte(`{"task_id":"task-metrics","session_id":"s1","instruction":"填写表单"}`))
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	waitTaskStatus(t, ts.URL, "task-metrics", contract.TaskSucceeded)
+
+	resp = doAuth(t, http.MethodGet, ts.URL+"/metrics", nil)
+	var out struct {
+		Tasks        map[string]any `json:"tasks"`
+		Limits       map[string]any `json:"limits"`
+		RemoteBudget map[string]any `json:"remote_budget"`
+		Deps         map[string]any `json:"dependencies"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	resp.Body.Close()
+	if out.Tasks["submitted"] != float64(1) || out.Tasks["succeeded"] != float64(1) || out.Tasks["running"] != float64(0) {
+		t.Fatalf("unexpected task metrics: %+v", out.Tasks)
+	}
+	if out.Limits["max_concurrent"] != float64(4) || out.Limits["in_flight"] != float64(0) {
+		t.Fatalf("unexpected limiter metrics: %+v", out.Limits)
+	}
+	if out.RemoteBudget["used_tokens"] != float64(70) {
+		t.Fatalf("unexpected remote budget metrics: %+v", out.RemoteBudget)
+	}
+	if out.Deps["external_cache"] != "none" || out.Deps["storage"] != "sqlite" {
+		t.Fatalf("unexpected dependency metrics: %+v", out.Deps)
+	}
+}

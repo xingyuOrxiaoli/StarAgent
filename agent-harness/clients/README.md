@@ -25,7 +25,7 @@ AgentHarness 在项目根目录采用 **server/ 与 clients/ 平级分离**：
 
 | 接口 | 用途 |
 |---|---|
-| `POST /tasks` | 提交任务，返回 `task_id`（幂等键）；重复提交返回已完成结果而非重跑 |
+| `POST /tasks` | 提交任务，返回 `task_id`（幂等键）；重复提交返回已完成结果而非重跑；三维限流触发时同步 `429` + `Retry-After`，任务未入队可直接重试 |
 | `GET /tasks?limit=20` | 历史任务列表（含实时 running 状态） |
 | `GET /tasks/{id}` | 单个任务状态与结果 |
 | `GET /tasks/{id}/events` | SSE 订阅 `step / snapshot / result / error`，支持 `Last-Event-ID` 续传；缓冲过期返回 `410` |

@@ -52,6 +52,9 @@ func TestClusterLedgerIdempotencyAndGlobalBudget(t *testing.T) {
 		_, _ = l.db.Exec(`UPDATE harness_remote_budget SET used_tokens=0, used_cost=0, cap_tokens=200000, cap_cost=5.0 WHERE id=1`)
 	})
 
+	if _, err := l.db.Exec(`UPDATE harness_remote_budget SET used_tokens=0, used_cost=0, cap_tokens=100, cap_cost=1.0 WHERE id=1`); err != nil {
+		t.Fatal(err)
+	}
 	if err := l.Reserve(id, spec); err != nil {
 		t.Fatal(err)
 	}

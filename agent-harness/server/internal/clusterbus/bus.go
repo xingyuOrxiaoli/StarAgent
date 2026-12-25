@@ -136,4 +136,6 @@ func (b *Bus) StreamExists(ctx context.Context, taskID string) (bool, error) {
 	return n > 0, err
 }
 
+func (b *Bus) Ping(ctx context.Context) error { return b.client.Ping(ctx).Err() }
+
 func (b *Bus) Close() error { return b.client.Close() }

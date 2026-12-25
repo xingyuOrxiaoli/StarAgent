@@ -3,50 +3,118 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>AgentHarness · 移动端对话面板</title>
+  <meta name="theme-color" content="#2563eb">
+  <title>AgentHarness · 移动端控制台</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <header>
-    <h1>AgentHarness</h1>
-    <span id="status" class="badge">就绪</span>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">AH</span>
+      <div>
+        <h1>AgentHarness</h1>
+        <p class="brand-sub">本地 Agent 运行时</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <button id="probe" class="icon-btn" type="button" title="检测本机服务" aria-label="检测本机服务">
+        <span class="dot" id="probeDot"></span>
+      </button>
+      <button id="theme" class="icon-btn" type="button" title="切换深浅主题" aria-label="切换深浅主题">◐</button>
+      <span id="status" class="badge badge-idle" role="status" aria-live="polite">就绪</span>
+    </div>
   </header>
 
   <main>
-    <label class="field">
-      <span>本机服务地址</span>
-      <input id="base" type="text" value="http://127.0.0.1:8080" inputmode="url" autocomplete="off">
-    </label>
-    <label class="field">
-      <span>本地 token</span>
-      <input id="token" type="password" placeholder="HARNESS_LOCAL_TOKEN" autocomplete="off">
-    </label>
-    <label class="field">
-      <span>目标网页（可选）</span>
-      <input id="startUrl" type="text" placeholder="https://example.com/form" inputmode="url" autocomplete="off">
-    </label>
-    <label class="field">
-      <span>任务描述</span>
-      <textarea id="instruction" rows="3" placeholder="例如：打开表单并填写姓名，先不要提交"></textarea>
-    </label>
+    <details id="settings" class="card settings">
+      <summary>连接设置 <span class="summary-hint">本机回环</span></summary>
+      <div class="settings-body">
+        <label class="field">
+          <span>本机服务地址</span>
+          <input id="base" type="text" value="http://127.0.0.1:8080" inputmode="url" autocomplete="off" spellcheck="false">
+        </label>
+        <label class="field">
+          <span>本地 Token</span>
+          <div class="input-with-btn">
+            <input id="token" type="password" placeholder="HARNESS_LOCAL_TOKEN" autocomplete="off" spellcheck="false">
+            <button id="toggleToken" class="ghost-btn" type="button" aria-label="显示或隐藏 token">显示</button>
+          </div>
+        </label>
+        <label class="field">
+          <span>目标网页（可选）</span>
+          <input id="startUrl" type="text" placeholder="https://example.com/form" inputmode="url" autocomplete="off" spellcheck="false">
+        </label>
+      </div>
+    </details>
 
-    <div class="actions">
-      <button id="start" class="primary">开始执行</button>
-      <button id="stop" disabled>停止</button>
-      <button id="trace" disabled>查看 trace</button>
-    </div>
-
-    <section class="panel">
-      <div class="panel-title">执行进度（SSE 实时流）</div>
-      <div id="log" class="log"></div>
+    <section class="card" aria-label="任务输入">
+      <label class="field">
+        <span class="field-head">任务描述 <span id="charCount" class="counter">0 / 4000</span></span>
+        <textarea id="instruction" rows="3" maxlength="4000" placeholder="例如：打开表单并填写姓名，先不要提交"></textarea>
+      </label>
+      <div class="examples">
+        <button class="chip" type="button" data-example="读取当前页面可见文本并总结关键事实">读取摘要</button>
+        <button class="chip" type="button" data-example="检查表单字段并列出需要填写的项">检查表单</button>
+        <button class="chip" type="button" data-example="遇到登录或验证码时停止并转人工处理">转人工演示</button>
+      </div>
+      <div class="actions">
+        <button id="start" class="btn primary" type="button">开始执行</button>
+        <button id="stop" class="btn danger" type="button" disabled>停止</button>
+        <button id="trace" class="btn" type="button" disabled>查看 trace</button>
+      </div>
     </section>
 
-    <section class="panel" style="margin-top:12px">
-      <div class="panel-title">历史任务（点击回看 trace）</div>
+    <section id="usageCard" class="card usage-card" aria-label="预算与成本">
+      <div class="card-head">
+        <span>预算账本</span>
+        <span id="usageTask" class="muted mono">未开始</span>
+      </div>
+      <div class="metrics">
+        <div class="metric"><span class="metric-label">已用 Token</span><strong id="uTokens">—</strong></div>
+        <div class="metric"><span class="metric-label">费用</span><strong id="uCost">—</strong></div>
+        <div class="metric"><span class="metric-label">执行步数</span><strong id="uSteps">—</strong></div>
+      </div>
+      <div class="progress-row">
+        <span>预算余量</span>
+        <div class="progress-track"><div id="uBar" class="progress-fill"></div></div>
+        <span id="uPercent" class="mono">—</span>
+      </div>
+    </section>
+
+    <section class="card" aria-label="执行进度">
+      <div class="card-head">
+        <span>执行进度 <small class="muted">SSE 实时流</small></span>
+        <div class="head-actions">
+          <label class="toggle"><input id="autoScroll" type="checkbox" checked> 自动滚动</label>
+          <button id="copyLog" class="text-btn" type="button">复制日志</button>
+          <button id="clearLog" class="text-btn" type="button">清空</button>
+        </div>
+      </div>
+      <div id="log" class="log" aria-live="polite">
+        <div class="empty">尚无执行记录，输入任务描述后点击「开始执行」。</div>
+      </div>
+    </section>
+
+    <section class="card" aria-label="历史任务">
+      <div class="card-head">
+        <span>历史任务</span>
+        <button id="refreshHistory" class="text-btn" type="button">刷新</button>
+      </div>
+      <div class="history-tools">
+        <input id="historySearch" type="search" placeholder="搜索任务描述或 ID…" aria-label="搜索历史任务">
+        <select id="historyFilter" aria-label="按状态筛选">
+          <option value="all">全部状态</option>
+          <option value="succeeded">成功</option>
+          <option value="failed">失败</option>
+          <option value="running">运行中</option>
+          <option value="cancelled">已取消</option>
+        </select>
+      </div>
       <div id="history" class="history"></div>
     </section>
   </main>
 
+  <div id="toast" class="toast" role="alert" aria-live="assertive"></div>
   <script src="app.js"></script>
 </body>
 </html>

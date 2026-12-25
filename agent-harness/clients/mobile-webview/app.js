@@ -1,38 +1,63 @@
 // AgentHarness mobile WebView panel: same HTTP + SSE contract as the PC side panel.
-// Android container may inject window.HarnessBridge = { getConfig: () => ({ baseURL, token }) }.
-(function () {
+// Android container may inject window.HarnessBridge = { getConfig: () => ({ baseURL, token, sessionID }) }.
+(() => {
   const $ = (id) => document.getElementById(id);
   const el = {
-    base: $("base"), token: $("token"), startUrl: $("startUrl"),
-    instruction: $("instruction"), start: $("start"), stop: $("stop"),
-    trace: $("trace"), log: $("log"), status: $("status"), history: $("history"),
+    base: $("base"), token: $("token"), toggleToken: $("toggleToken"),
+    startUrl: $("startUrl"), instruction: $("instruction"), charCount: $("charCount"),
+    start: $("start"), stop: $("stop"), trace: $("trace"), clearLog: $("clearLog"),
+    probe: $("probe"), probeDot: $("probeDot"), theme: $("theme"), status: $("status"),
+    usageTask: $("usageTask"), uTokens: $("uTokens"), uCost: $("uCost"),
+    uSteps: $("uSteps"), uBar: $("uBar"), uPercent: $("uPercent"),
+    log: $("log"), autoScroll: $("autoScroll"), copyLog: $("copyLog"),
+    history: $("history"), historySearch: $("historySearch"),
+    historyFilter: $("historyFilter"), refreshHistory: $("refreshHistory"),
+    toast: $("toast"),
   };
 
   let source = null;
   let currentTask = null;
+  let sessionID = "mobile-webview";
+  let historyCache = [];
+  let logLines = [];
+  let toastTimer = null;
 
-  function setStatus(text) { el.status.textContent = text; }
+  const STATUS_MAP = {
+    "就绪": ["badge-idle", "就绪"],
+    "执行中": ["badge-running", "执行中"],
+    "已完成": ["badge-success", "已完成"],
+    "执行失败": ["badge-error", "执行失败"],
+    "已停止": ["badge-warn", "已停止"],
+    "SSE 重连中": ["badge-warn", "重连中"],
+    "流已结束": ["badge-warn", "流已结束"],
+    "连接失败": ["badge-error", "连接失败"],
+  };
 
-  function append(text, cls) {
-    const row = document.createElement("div");
-    row.className = "line" + (cls ? " " + cls : "");
-    row.textContent = text;
-    el.log.appendChild(row);
-    el.log.scrollTop = el.log.scrollHeight;
+  function setStatus(text) {
+    const [cls, label] = STATUS_MAP[text] || ["badge-idle", text];
+    el.status.className = "badge " + cls;
+    el.status.textContent = label;
   }
 
-  function baseURL() {
-    return el.base.value.trim().replace(/\/+$/, "");
+  function toast(msg, isError) {
+    el.toast.textContent = msg;
+    el.toast.className = "toast show" + (isError ? " error" : "");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.toast.className = "toast"; }, 2800);
   }
+
+  function baseURL() { return el.base.value.trim().replace(/\/+$/, ""); }
 
   function authHeaders() {
-    return { Authorization: "Bearer " + el.token.value.trim() };
+    const token = el.token.value.trim();
+    return token ? { Authorization: "Bearer " + token } : {};
   }
 
   function persistConfig() {
     try {
       localStorage.setItem("harness_base", el.base.value.trim());
       localStorage.setItem("harness_token", el.token.value.trim());
+      localStorage.setItem("harness_theme", document.documentElement.dataset.theme || "light");
     } catch (_) { /* WebView private mode may disallow storage */ }
   }
 
@@ -40,10 +65,11 @@
     try {
       if (localStorage.getItem("harness_base")) el.base.value = localStorage.getItem("harness_base");
       if (localStorage.getItem("harness_token")) el.token.value = localStorage.getItem("harness_token");
+      const theme = localStorage.getItem("harness_theme");
+      if (theme) document.documentElement.dataset.theme = theme;
     } catch (_) { /* ignore */ }
   }
 
-  // Android WebView bridge injects local token/base without embedding secrets in HTML.
   function applyBridge() {
     const bridge = window.HarnessBridge;
     if (!bridge || typeof bridge.getConfig !== "function") return;
@@ -51,9 +77,9 @@
       const cfg = bridge.getConfig() || {};
       if (cfg.baseURL) el.base.value = cfg.baseURL;
       if (cfg.token) el.token.value = cfg.token;
-      if (cfg.sessionID) el.sessionID = cfg.sessionID;
+      if (cfg.sessionID) sessionID = cfg.sessionID;
     } catch (err) {
-      append("桥接配置读取失败: " + err.message, "meta");
+      append("system", "桥接配置读取失败: " + err.message, "meta");
     }
   }
 
@@ -61,8 +87,61 @@
     const init = Object.assign({}, options || {});
     init.headers = Object.assign({ "Content-Type": "application/json" }, authHeaders(), init.headers || {});
     const resp = await fetch(baseURL() + path, init);
-    if (!resp.ok) throw new Error("HTTP " + resp.status + " " + (await resp.text()));
+    if (!resp.ok) {
+      let msg = "HTTP " + resp.status;
+      try {
+        const body = await resp.json();
+        if (body.error) msg = body.error + (body.code ? " [" + body.code + "]" : "");
+      } catch (_) { /* keep status text */ }
+      throw new Error(msg);
+    }
     return resp.json();
+  }
+
+  function append(tag, text, cls) {
+    const empty = el.log.querySelector(".empty");
+    if (empty) empty.remove();
+    const row = document.createElement("div");
+    row.className = "line" + (cls ? " " + cls : "");
+    const time = document.createElement("span");
+    time.className = "line-time";
+    time.textContent = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+    const label = document.createElement("span");
+    label.className = "line-tag";
+    label.textContent = tag;
+    const body = document.createElement("span");
+    body.className = "line-body";
+    body.textContent = text;
+    row.append(time, label, body);
+    el.log.appendChild(row);
+    logLines.push("[" + tag + "] " + text);
+    if (el.autoScroll.checked) el.log.scrollTop = el.log.scrollHeight;
+  }
+
+  function clearLog() {
+    el.log.textContent = "";
+    logLines = [];
+    append("system", "日志已清空", "meta");
+  }
+
+  function updateUsage(data) {
+    if (!data || !data.used) return;
+    const used = data.used;
+    const budget = data.budget || {};
+    el.uTokens.textContent = Number(used.tokens_used || 0).toLocaleString("zh-CN");
+    el.uCost.textContent = "¥" + Number(used.cost_cny || 0).toFixed(4);
+    el.uSteps.textContent = (used.steps || 0) + " / " + (budget.max_steps || "—");
+    const pct = budget.max_tokens ? Math.min(100, (used.tokens_used / budget.max_tokens) * 100) : 0;
+    el.uBar.style.width = pct.toFixed(1) + "%";
+    el.uBar.classList.toggle("high", pct >= 80);
+    el.uPercent.textContent = pct.toFixed(0) + "%";
+  }
+
+  async function refreshUsage(taskID) {
+    if (!taskID) return;
+    try {
+      updateUsage(await api("/tasks/" + encodeURIComponent(taskID) + "/usage"));
+    } catch (_) { /* task may not have a ledger entry yet */ }
   }
 
   function closeSource() {
@@ -71,77 +150,151 @@
 
   function subscribe(taskID) {
     closeSource();
-    const url = baseURL() + "/tasks/" + encodeURIComponent(taskID) +
-      "/events?token=" + encodeURIComponent(el.token.value.trim());
-    source = new EventSource(url);
-
+    const token = encodeURIComponent(el.token.value.trim());
+    source = new EventSource(baseURL() + "/tasks/" + encodeURIComponent(taskID) + "/events?token=" + token);
     ["step", "snapshot", "result", "error"].forEach((type) => {
       source.addEventListener(type, (e) => {
         let evt;
         try { evt = JSON.parse(e.data); } catch (_) { evt = { message: e.data }; }
         const text = evt.message || evt.result || "";
-        const cls = type === "error" ? "error" : (type === "result" ? "result" : "");
-        append("[" + type + (evt.step_seq ? " #" + evt.step_seq : "") + "] " + text, cls);
+        append(type, text, type === "error" ? "error" : (type === "result" ? "result" : type === "snapshot" ? "snapshot" : ""));
         if (type === "result" || type === "error") {
           closeSource();
           el.stop.disabled = true;
           setStatus(type === "result" ? "已完成" : "执行失败");
+          refreshUsage(taskID);
           refreshHistory();
+          toast(type === "result" ? "任务执行完成" : "任务执行失败", type === "error");
         }
       });
     });
-
     source.onerror = () => {
       if (source && source.readyState === EventSource.CLOSED) {
         setStatus("流已结束");
-        append("SSE 已结束（缓冲过期可在历史任务中看 trace）", "meta");
+        append("system", "SSE 已结束（缓冲过期可在历史任务中回看 trace）", "meta");
       } else {
         setStatus("SSE 重连中");
-        append("SSE 断开，正在按 Last-Event-ID 自动续传", "meta");
+        append("system", "SSE 断开，正在按 Last-Event-ID 自动续传", "meta");
       }
     };
   }
 
+  function statusBadge(status) {
+    const map = { succeeded: "成功", failed: "失败", running: "运行中", cancelled: "已取消", created: "已创建" };
+    return map[status] || status;
+  }
+
   async function showTrace(taskID) {
     const data = await api("/tasks/" + encodeURIComponent(taskID) + "/trace");
-    append("--- trace " + taskID + "（" + (data.steps || []).length + " 步）---", "meta");
-    (data.steps || []).forEach((s) => {
-      append("#" + s.step_seq + " [" + s.phase + "] " + (s.decision || s.error || "") +
-        " model=" + (s.model || "-") + " route=" + (s.route || "-") +
-        " tokens=" + (s.tokens_in + s.tokens_out) + " cost=¥" + s.cost_cny);
+    const steps = data.steps || [];
+    append("trace", "--- " + taskID + "（" + steps.length + " 步）---", "meta");
+    steps.forEach((s) => {
+      const tokens = (s.tokens_in || 0) + (s.tokens_out || 0);
+      append("#" + s.step_seq,
+        (s.decision || s.error || "") + " · " + (s.phase || "-") +
+        " · model=" + (s.model || "-") + " route=" + (s.route || "-") +
+        " tokens=" + tokens + " cost=¥" + Number(s.cost_cny || 0).toFixed(4));
+    });
+    refreshUsage(taskID);
+  }
+
+  function renderHistory() {
+    const q = el.historySearch.value.trim().toLowerCase();
+    const filter = el.historyFilter.value;
+    const list = historyCache.filter((t) => {
+      if (filter !== "all" && t.status !== filter) return false;
+      if (!q) return true;
+      return (t.instruction || "").toLowerCase().includes(q) || (t.task_id || "").toLowerCase().includes(q);
+    });
+    el.history.textContent = "";
+    if (!list.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = historyCache.length ? "没有匹配的历史任务" : "暂无历史任务";
+      el.history.appendChild(empty);
+      return;
+    }
+    list.forEach((t) => {
+      const row = document.createElement("div");
+      row.className = "hist-item" + (t.task_id === currentTask ? " active" : "");
+      row.tabIndex = 0;
+      const main = document.createElement("div");
+      main.className = "hist-main";
+      const title = document.createElement("span");
+      title.className = "hist-title";
+      title.textContent = t.instruction || t.task_id;
+      const sub = document.createElement("span");
+      sub.className = "hist-sub";
+      sub.textContent = (t.task_id || "") + (t.updated_at ? " · " + t.updated_at.slice(5, 16).replace("T", " ") : "");
+      main.append(title, sub);
+      const state = document.createElement("span");
+      state.className = "hist-state " + (t.status || "created");
+      state.textContent = statusBadge(t.status);
+      row.append(main, state);
+      row.addEventListener("click", () => {
+        currentTask = t.task_id;
+        el.trace.disabled = false;
+        showTrace(t.task_id).catch((err) => toast("trace 读取失败: " + err.message, true));
+      });
+      row.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); row.click(); }
+      });
+      el.history.appendChild(row);
     });
   }
 
   async function refreshHistory() {
     try {
-      const data = await api("/tasks?limit=20");
-      el.history.textContent = "";
-      (data.tasks || []).forEach((t) => {
-        const row = document.createElement("div");
-        row.className = "hist-item";
-        const id = document.createElement("span");
-        id.className = "hist-id";
-        id.textContent = (t.instruction || t.task_id).slice(0, 40);
-        const st = document.createElement("span");
-        st.className = "hist-status";
-        st.textContent = t.status;
-        row.append(id, st);
-        row.addEventListener("click", () => {
-          showTrace(t.task_id).catch((err) => append("trace 读取失败: " + err.message, "error"));
-        });
-        el.history.appendChild(row);
-      });
-      if (!el.history.childElementCount) el.history.textContent = "暂无历史任务";
+      const data = await api("/tasks?limit=50");
+      historyCache = data.tasks || [];
+      renderHistory();
     } catch (err) {
-      el.history.textContent = "历史读取失败: " + err.message;
+      el.history.textContent = "";
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = "历史读取失败: " + err.message;
+      el.history.appendChild(empty);
     }
   }
 
-  el.start.addEventListener("click", async () => {
+  async function probe() {
+    try {
+      const resp = await fetch(baseURL() + "/healthz?probe=ready", { headers: authHeaders() });
+      el.probeDot.className = "dot " + (resp.ok ? "on" : "off");
+      toast(resp.ok ? "本机服务就绪" : "本机服务未就绪", !resp.ok);
+    } catch (_) {
+      el.probeDot.className = "dot off";
+      toast("无法连接本机服务，请检查地址与启动状态", true);
+    }
+  }
+
+  async function copyText(text, label) {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(label + "已复制");
+    } catch (_) {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+      toast(label + "已复制");
+    }
+  }
+
+  async function startTask() {
     const instruction = el.instruction.value.trim();
-    if (!instruction) return append("请输入任务描述", "meta");
+    if (!instruction) { toast("请输入任务描述", true); el.instruction.focus(); return; }
+    if (!el.token.value.trim()) { toast("请填写本地 token（见 HARNESS_LOCAL_TOKEN）", true); return; }
+    if (!/^https?:\/\//i.test(baseURL())) { toast("服务端地址必须以 http(s):// 开头", true); return; }
     persistConfig();
+
     el.log.textContent = "";
+    logLines = [];
+    el.start.disabled = true;
+    el.start.classList.add("loading");
+    el.start.textContent = "提交中";
     el.stop.disabled = false;
     el.trace.disabled = true;
     setStatus("执行中");
@@ -149,44 +302,84 @@
       const data = await api("/tasks", {
         method: "POST",
         body: JSON.stringify({
-          session_id: el.sessionID || "mobile-webview",
+          session_id: sessionID,
           instruction,
           start_url: el.startUrl.value.trim() || undefined,
         }),
       });
       currentTask = data.task_id;
       el.trace.disabled = false;
-      append("任务已创建: " + currentTask + (data.status === "already_running" ? "（已运行）" : ""), "meta");
+      el.usageTask.textContent = currentTask;
+      append("system", "任务已创建: " + currentTask + (data.status === "already_running" ? "（已运行）" : ""), "meta");
       subscribe(currentTask);
       refreshHistory();
+      refreshUsage(currentTask);
     } catch (err) {
       closeSource();
       el.stop.disabled = true;
-      setStatus("请求失败");
-      append("请求失败: " + err.message, "error");
+      setStatus("连接失败");
+      append("error", "提交失败: " + err.message, "error");
+      toast("提交失败: " + err.message, true);
+    } finally {
+      el.start.disabled = false;
+      el.start.classList.remove("loading");
+      el.start.textContent = "开始执行";
     }
-  });
+  }
 
-  el.stop.addEventListener("click", async () => {
+  async function stopTask() {
     if (!currentTask) return;
     try {
       await api("/tasks/" + encodeURIComponent(currentTask) + "/cancel", { method: "POST" });
-      append("已发送取消请求", "meta");
+      append("system", "已发送取消请求", "meta");
     } catch (err) {
-      append("取消失败: " + err.message, "error");
+      append("error", "取消失败: " + err.message, "error");
+      toast("取消失败: " + err.message, true);
     }
     closeSource();
     el.stop.disabled = true;
     setStatus("已停止");
     refreshHistory();
-  });
+  }
 
+  el.instruction.addEventListener("input", () => {
+    el.charCount.textContent = el.instruction.value.length + " / 4000";
+  });
+  document.querySelectorAll("[data-example]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      el.instruction.value = btn.dataset.example;
+      el.instruction.dispatchEvent(new Event("input"));
+      el.instruction.focus();
+    });
+  });
+  el.toggleToken.addEventListener("click", () => {
+    const show = el.token.type === "password";
+    el.token.type = show ? "text" : "password";
+    el.toggleToken.textContent = show ? "隐藏" : "显示";
+  });
+  el.theme.addEventListener("click", () => {
+    const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    document.documentElement.dataset.theme = next;
+    persistConfig();
+  });
+  el.probe.addEventListener("click", probe);
+  el.start.addEventListener("click", startTask);
+  el.stop.addEventListener("click", stopTask);
   el.trace.addEventListener("click", () => {
     if (!currentTask) return;
-    showTrace(currentTask).catch((err) => append("trace 读取失败: " + err.message, "error"));
+    showTrace(currentTask).catch((err) => toast("trace 读取失败: " + err.message, true));
   });
+  el.clearLog.addEventListener("click", clearLog);
+  el.copyLog.addEventListener("click", () => copyText(logLines.join("\n"), "日志"));
+  el.historySearch.addEventListener("input", renderHistory);
+  el.historyFilter.addEventListener("change", renderHistory);
+  el.refreshHistory.addEventListener("click", refreshHistory);
+  el.base.addEventListener("change", persistConfig);
+  el.token.addEventListener("change", persistConfig);
 
   restoreConfig();
   applyBridge();
-  refreshHistory();
+  el.charCount.textContent = el.instruction.value.length + " / 4000";
+  append("system", "AgentHarness 移动端控制台已就绪", "meta");
+  Promise.all([refreshHistory(), probe()]);
 })();

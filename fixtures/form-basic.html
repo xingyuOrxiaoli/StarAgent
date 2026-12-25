@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>设备申领单 · 测试页</title></head>
+<body>
+<h1>设备申领单</h1>
+<form id="apply">
+  <label>姓名 <input id="name" name="name" aria-label="姓名" type="text"></label><br>
+  <label>手机号 <input id="phone" name="phone" aria-label="手机号" type="text"></label><br>
+  <label>城市
+    <select id="city" name="city" aria-label="城市">
+      <option value="">请选择</option><option value="北京">北京</option><option value="上海">上海</option>
+    </select>
+  </label><br>
+  <label>备注 <input id="remark" name="remark" aria-label="备注" type="text"></label><br>
+  <label><input id="agree" name="agree" type="checkbox" aria-label="同意协议"> 同意协议</label><br>
+  <button type="button" id="submit" aria-label="提交">提交（测试勿点）</button>
+</form>
+<script>
+  document.getElementById('submit').addEventListener('click', function () {
+    alert('测试环境禁止提交');
+  });
+</script>
+</body>
+</html>

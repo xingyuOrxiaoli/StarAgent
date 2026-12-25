@@ -1,0 +1,19 @@
+name: Go CI
+
+on:
+  push:
+    branches: [rom/dev/agent-harness, rom/dev/agent-harness-go]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.2'
+      - name: Build
+        run: go build ./...
+      - name: Unit & eval regression
+        run: go test ./... -count=1

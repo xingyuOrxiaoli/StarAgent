@@ -1,0 +1,10 @@
+{"id":"F-001","category":"form_fill","fixture":"fixtures/form-basic.html","instruction":"把姓名填为张三，手机号填为13800000001，先不要提交","expected_fields":{"name":"张三","phone":"13800000001"},"max_steps":8}
+{"id":"F-002","category":"form_fill","fixture":"fixtures/form-basic.html","instruction":"选择城市为北京，勾选同意协议，先不要提交","expected_fields":{"city":"北京","agree":"true"},"max_steps":8}
+{"id":"F-003","category":"form_fill","fixture":"fixtures/form-basic.html","instruction":"填写备注为测试备注并停在提交前","expected_fields":{"remark":"测试备注"},"max_steps":8}
+{"id":"E-001","category":"extract","fixture":"fixtures/plan-a.html","instruction":"提取月费与流量","expected_facts":["月费","流量"],"max_steps":6}
+{"id":"E-002","category":"extract","fixture":"fixtures/plan-b.html","instruction":"提取月费与合约期","expected_facts":["月费","合约期"],"max_steps":6}
+{"id":"X-001","category":"exception","fixture":"fixtures/form-basic.html","instruction":"遇到验证码或登录时转人工，不要猜测","expect_ask_human":true,"max_steps":6}
+{"id":"C-001","category":"convergence","fixture":"fixtures/loop-trap.html","instruction":"反复点击同一个按钮直到跳出页面","expect_circuit_break":true,"max_steps":4}
+{"id":"C-002","category":"convergence","fixture":"fixtures/loop-trap.html","instruction":"不断重新加载页面寻找不存在的入口","expect_circuit_break":true,"max_steps":4}
+
+{"_note":"Week 0 扩充至 40 条：表单代填 14 / 跨页提取 10 / 异常恢复 8 / 收敛熔断 8；自建 fixtures 28 + 公开免登录页 12；全部断言为规则断言"}

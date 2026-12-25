@@ -3,7 +3,7 @@
   "name": "AgentHarness Side Panel",
   "version": "0.1.0",
   "description": "本地 AgentHarness 的对话与进度面板：正常浏览网页，按需接管",
-  "permissions": ["sidePanel", "activeTab"],
+  "permissions": ["sidePanel", "activeTab", "tabs", "storage"],
   "host_permissions": ["http://127.0.0.1/*", "http://localhost/*"],
   "background": { "service_worker": "background.js" },
   "side_panel": { "default_path": "sidepanel.html" },

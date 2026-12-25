@@ -5,27 +5,46 @@
   <title>AgentHarness</title>
   <style>
     body { font: 13px/1.5 system-ui, sans-serif; margin: 0; padding: 12px; color: #1f2937; }
-    h1 { font-size: 15px; margin: 0 0 8px; }
+    header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+    h1 { font-size: 15px; margin: 0; }
+    .badge { font-size: 11px; color: #64748b; border: 1px solid #e2e8f0; border-radius: 999px; padding: 1px 8px; }
     .row { display: flex; gap: 6px; margin-bottom: 8px; }
     input, textarea, button { font: inherit; padding: 6px; }
-    textarea { width: 100%; height: 72px; box-sizing: border-box; }
-    button { cursor: pointer; }
-    #log { background: #f8fafc; border: 1px solid #e2e8f0; height: 260px; overflow: auto; padding: 8px; white-space: pre-wrap; }
-    .meta { color: #64748b; font-size: 11px; }
+    input, textarea { width: 100%; box-sizing: border-box; }
+    textarea { height: 68px; resize: vertical; }
+    button { cursor: pointer; flex: 1; }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    button.primary { background: #2563eb; color: #fff; border: 1px solid #2563eb; }
+    .meta { color: #64748b; font-size: 11px; margin-bottom: 8px; word-break: break-all; }
+    .section-title { font-size: 12px; color: #64748b; margin: 10px 0 4px; }
+    #log, #history { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px; white-space: pre-wrap; word-break: break-word; overflow: auto; }
+    #log { height: 210px; }
+    #history { max-height: 150px; }
+    .hist-item { display: flex; justify-content: space-between; gap: 6px; padding: 4px 0; border-bottom: 1px solid #e2e8f0; cursor: pointer; }
+    .hist-item:last-child { border-bottom: 0; }
+    .hist-id { font: 11px/1.4 ui-monospace, Consolas, monospace; color: #2563eb; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .hist-status { font-size: 11px; color: #64748b; flex-shrink: 0; }
   </style>
 </head>
 <body>
-  <h1>AgentHarness · 对话式任务执行</h1>
-  <div class="meta">正常浏览并登录到目标页 → 在此输入任务按需接管（默认只填不提交）</div>
+  <header>
+    <h1>AgentHarness · 对话式任务执行</h1>
+    <span id="status" class="badge">就绪</span>
+  </header>
+  <div class="meta" id="pageInfo">正在读取当前标签页…</div>
   <div class="row">
-    <input id="token" type="password" placeholder="本地 token（见 HARNESS_LOCAL_TOKEN）" style="flex:1">
+    <input id="token" type="password" placeholder="本地 token（见 HARNESS_LOCAL_TOKEN）">
   </div>
   <textarea id="instruction" placeholder="例如：把姓名填为张三、手机号填为13800000001，先不要提交"></textarea>
-  <div class="row">
-    <button id="start">开始执行</button>
+  <div class="row" style="margin-top:8px">
+    <button id="start" class="primary">开始执行</button>
     <button id="stop" disabled>停止</button>
+    <button id="trace" disabled>trace</button>
   </div>
+  <div class="section-title">执行进度（SSE 实时流）</div>
   <div id="log"></div>
+  <div class="section-title">历史任务（点击回看 trace）</div>
+  <div id="history"></div>
   <script src="sidepanel.js"></script>
 </body>
 </html>

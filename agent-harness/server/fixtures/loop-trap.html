@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>无进展循环陷阱 · 测试页</title></head>
+<body>
+<h1>无进展循环陷阱</h1>
+<p>点击按钮后页面状态不变，用于验证 PolicyGuard 的循环检测与预算熔断。</p>
+<button id="noop" aria-label="无变化按钮" onclick="document.getElementById('cnt').textContent='clicked'">点击我</button>
+<p id="cnt">ready</p>
+</body>
+</html>

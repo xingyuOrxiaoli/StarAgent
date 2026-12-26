@@ -1,0 +1,53 @@
+# AgentHarness 本地配置文件示例
+# 复制为 local.yaml 使用；密钥只走 .env 环境变量，不写在本文件
+
+server:
+  addr: "127.0.0.1:8080"
+  read_timeout_sec: 30
+  write_timeout_sec: 3600   # SSE 长连接
+
+model:
+  policy: "hybrid"          # remote_only | local_only | hybrid
+  remote:
+    base_url: "https://api.deepseek.com/v1"
+    model: "deepseek-chat"
+    api_key_env: "REMOTE_API_KEY"
+  local:
+    base_url: "http://127.0.0.1:11434/v1"
+    model: "qwen2.5:3b-instruct"
+    api_key_env: "LOCAL_API_KEY"
+
+budget:
+  max_steps: 12
+  max_tokens: 20000
+  max_wall_clock_sec: 180
+
+ratelimit:
+  rpm: 30
+  tpm: 60000
+  max_concurrent_tasks: 4
+
+storage:
+  sqlite_path: "./data/harness.db"
+
+# 账本内存态回收：已结算账户保留 ttl_sec 秒，已结算账户上限 max_tasks
+ledger:
+  ttl_sec: 600
+  max_tasks: 4096
+  sweep_interval_sec: 60
+
+# 独立回环 pprof 剖析端口（禁止绑定非回环地址）
+pprof:
+  enabled: true
+  addr: "127.0.0.1:6060"
+
+# 跨副本集群模式：默认关闭，单机零 Redis/外部缓存
+# 开启时 HARNESS_POSTGRES_DSN 只从 .env 读取，禁止写入本文件
+cluster:
+  enabled: false
+  replica_id: "replica-1"
+  redis_addr: "127.0.0.1:6379"
+  lease_ttl_sec: 30
+  renew_interval_sec: 10
+  auto_takeover: true
+  max_attempts: 3

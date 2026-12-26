@@ -149,3 +149,37 @@ func TestPoolFactoryFailureIsNotLeaked(t *testing.T) {
 		t.Fatal("failed bind must not create a session")
 	}
 }
+
+func TestBindSessionWithoutStartURL(t *testing.T) {
+	p, created := newFakePool(1, false)
+	defer p.Close()
+	ctx := context.Background()
+
+	// No start_url is valid: the task may navigate later via act(goto).
+	rebound, err := p.BindSession(ctx, "blank", "   ")
+	if err != nil || rebound {
+		t.Fatalf("blank start url must bind a fresh tab: rebound=%v err=%v", rebound, err)
+	}
+	d, ok := p.bound("blank")
+	if !ok || created.Load() != 1 {
+		t.Fatalf("expected one fresh blank driver, bound=%v created=%d", ok, created.Load())
+	}
+	if d.(*fakeDriver).navigates.Load() != 0 {
+		t.Fatal("blank bind must not navigate")
+	}
+	rebound, err = p.BindSession(ctx, "blank", "")
+	if err != nil || rebound {
+		t.Fatalf("re-binding blank session must reuse tab: rebound=%v err=%v", rebound, err)
+	}
+	if created.Load() != 1 {
+		t.Fatalf("blank rebind must not allocate another tab, got %d", created.Load())
+	}
+	// Transitioning from blank to a real URL rebuilds and navigates.
+	rebound, err = p.BindSession(ctx, "blank", "https://a.test")
+	if err != nil || !rebound {
+		t.Fatalf("blank -> url transition must rebind: rebound=%v err=%v", rebound, err)
+	}
+	if !d.(*fakeDriver).closed.Load() {
+		t.Fatal("previous blank tab must be closed")
+	}
+}

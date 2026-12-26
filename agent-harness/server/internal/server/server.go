@@ -240,6 +240,10 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	if req.SessionID == "" {
 		req.SessionID = "default"
 	}
+	if !validateSessionID(req.SessionID) {
+		writeErr(w, http.StatusBadRequest, "invalid session_id: expected 1-64 chars of [A-Za-z0-9._-]")
+		return
+	}
 	if req.Budget.MaxSteps <= 0 {
 		req.Budget = s.Cfg.Budget
 	} else {

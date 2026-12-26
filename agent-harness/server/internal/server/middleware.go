@@ -96,7 +96,8 @@ func (s *Server) tokenMatches(got string) bool {
 	return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
 }
 
-func validateTaskID(id string) bool { return taskIDPattern.MatchString(id) }
+func validateTaskID(id string) bool    { return taskIDPattern.MatchString(id) }
+func validateSessionID(id string) bool { return taskIDPattern.MatchString(id) }
 
 func validateStartURL(raw string) bool {
 	if raw == "" {

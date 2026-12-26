@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -485,5 +486,22 @@ func TestSSEBufferOverflowBounded(t *testing.T) {
 	rt.mu.Unlock()
 	if n != maxEventsPerTask || !ov || ctx.Err() == nil {
 		t.Fatalf("expected bounded %d events, overflow and cancel; got n=%d overflow=%v err=%v", maxEventsPerTask, n, ov, ctx.Err())
+	}
+}
+
+func TestInvalidSessionIDRejected(t *testing.T) {
+	s := newTestServer(t)
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+
+	for _, body := range []string{
+		`{"task_id":"bad-session-1","session_id":"a:b*","instruction":"x"}`,
+		`{"task_id":"bad-session-2","session_id":"` + strings.Repeat("a", 65) + `","instruction":"x"}`,
+	} {
+		resp := doAuth(t, http.MethodPost, ts.URL+"/tasks", []byte(body))
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("invalid session_id must be rejected with 400, got %d", resp.StatusCode)
+		}
 	}
 }

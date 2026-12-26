@@ -3,6 +3,7 @@ package executor
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -95,13 +96,35 @@ func (p *Pool) put(d Driver) {
 	}
 }
 
+// acquireDriver returns a tab ready for url. An empty url means the task has no
+// start page yet: allocate a fresh blank tab instead of reusing a dirty one so
+// the model can navigate via act(goto) without inheriting prior DOM state.
+func (p *Pool) acquireDriver(ctx context.Context, url string) (Driver, error) {
+	if url == "" {
+		return p.factory()
+	}
+	d, err := p.take(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := d.Navigate(ctx, url); err != nil {
+		p.put(d)
+		return nil, err
+	}
+	return d, nil
+}
+
 // BindSession pins a tab to sessionID. Same URL reuses the tab; a different
 // URL closes and rebuilds it so stale DOM state never leaks across pages.
 // In cluster mode a first bind on a new owner also counts as a rebound.
 func (p *Pool) BindSession(ctx context.Context, sessionID, startURL string) (bool, error) {
-	url, err := NormalizeURL(startURL)
-	if err != nil {
-		return false, err
+	url := strings.TrimSpace(startURL)
+	if url != "" {
+		var err error
+		url, err = NormalizeURL(url)
+		if err != nil {
+			return false, err
+		}
 	}
 	if sessionID == "" {
 		sessionID = "default"
@@ -121,12 +144,8 @@ func (p *Pool) BindSession(ctx context.Context, sessionID, startURL string) (boo
 		stale := e.driver
 		p.mu.Unlock()
 		_ = stale.Close()
-		d, err := p.take(ctx)
+		d, err := p.acquireDriver(ctx, url)
 		if err != nil {
-			return false, err
-		}
-		if err := d.Navigate(ctx, url); err != nil {
-			p.put(d)
 			return false, err
 		}
 		p.mu.Lock()
@@ -142,12 +161,8 @@ func (p *Pool) BindSession(ctx context.Context, sessionID, startURL string) (boo
 	}
 	p.mu.Unlock()
 
-	d, err := p.take(ctx)
+	d, err := p.acquireDriver(ctx, url)
 	if err != nil {
-		return false, err
-	}
-	if err := d.Navigate(ctx, url); err != nil {
-		p.put(d)
 		return false, err
 	}
 	p.mu.Lock()

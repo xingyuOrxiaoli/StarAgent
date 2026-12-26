@@ -18,7 +18,7 @@
 StarAgent/                      仓库根（仅 .gitignore / LICENSE / README.md）
 └── agent-harness/              项目根目录（本 README 所在目录）
     ├── README.md               项目总入口
-    ├── docs/                   00-06 方案文档、落地进度与集群化设计
+    ├── docs/                   00-07 方案文档、落地进度、集群化设计与面试边界手册
     ├── .github/workflows/ci.yml CI 定义（working-directory: agent-harness/server）
     ├── server/                 Go 服务端（独立 Go module）
     │   ├── go.mod / go.sum
@@ -142,3 +142,7 @@ HARNESS_POSTGRES_DSN='postgres://<user>:<pass>@127.0.0.1:5433/postgres?sslmode=d
 ## 客户端交互（PC 扩展 / 移动端 H5）
 
 两端共用同一套设计系统与 HTTP+SSE 契约：深浅主题、连接就绪探针、token 显隐、字数统计与快捷示例、提交加载态、`Ctrl+Enter` 提交、结构化日志与时间标签、自动滚动/复制/清空、`/usage` 成本与预算进度条、历史搜索与状态筛选、trace 一键回看、Toast 反馈与键盘可达。PC 端 `manifest.json` 要求 Chrome ≥ 114；移动端支持 `window.HarnessBridge.getConfig()` 注入本机地址与 token。
+
+## 面试高频边界与处理
+
+`docs/07-面试高频边界与处理手册.md` 按 8 大类（接入安全、并发限流、预算幂等、Agent 循环与上下文、模型路由、SSE 与取消、集群一致性、现场验证命令）整理了 37 个高频边界问题，每题给出处理机制、精确代码锚点与验证方式，并单独列出明确未覆盖的边界。

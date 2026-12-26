@@ -412,6 +412,11 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			if s.Store != nil {
 				_ = s.Store.UpdateTaskStatus(req.TaskID, contract.TaskFailed, "SSE buffer overflow")
 			}
+		case errors.Is(runErr, agent.ErrWallClock):
+			s.stats.failed.Add(1)
+			if s.Store != nil {
+				_ = s.Store.UpdateTaskStatus(req.TaskID, contract.TaskFailed, agent.ErrWallClock.Error())
+			}
 		case ctx.Err() != nil:
 			s.stats.cancelled.Add(1)
 			if s.Store != nil {

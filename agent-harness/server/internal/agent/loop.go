@@ -23,6 +23,8 @@ var (
 	// ErrLeaseLost signals that another replica took over task ownership; the
 	// old owner must stop without touching persisted status or the SSE stream.
 	ErrLeaseLost = errors.New("task lease lost")
+	// ErrWallClock signals that the hard wall-clock deadline fired before completion.
+	ErrWallClock = errors.New("MAX_WALL_CLOCK")
 )
 
 // Event is pushed to subscribers via SSE. It is progress visualization, not the product output.
@@ -62,13 +64,25 @@ func (l *Loop) emit(e Event) {
 }
 
 // Run executes one task from start to terminal state (result or circuit break).
-func (l *Loop) Run(ctx context.Context, req contract.TaskRequest) (string, error) {
+// The wall-clock budget is enforced as a context deadline, not just a per-step
+// check, so a single slow model or browser call cannot exceed the ceiling.
+func (l *Loop) Run(ctx context.Context, req contract.TaskRequest) (out string, runErr error) {
 	if req.TaskID == "" {
 		return "", fmt.Errorf("task_id required for idempotency")
 	}
 	if req.Budget.MaxSteps <= 0 {
 		req.Budget = contract.DefaultBudget()
 	}
+	if req.Budget.MaxWallClockSec <= 0 {
+		req.Budget.MaxWallClockSec = contract.DefaultBudget().MaxWallClockSec
+	}
+	ctx, cancelDeadline := context.WithTimeout(ctx, time.Duration(req.Budget.MaxWallClockSec)*time.Second)
+	defer cancelDeadline()
+	defer func() {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) && runErr != nil && !errors.Is(runErr, ErrWallClock) {
+			runErr = fmt.Errorf("%w: %v", ErrWallClock, runErr)
+		}
+	}()
 	if err := l.Ledger.Reserve(req.TaskID, req.Budget); err != nil {
 		return "", err
 	}
@@ -103,6 +117,7 @@ func (l *Loop) Run(ctx context.Context, req contract.TaskRequest) (string, error
 	}
 
 	var final string
+	badArgs := 0
 	// Across lease takeovers, preserve prior trace steps and keep step_seq
 	// monotonic so idempotent Charge/AppendStep never collide with old attempts.
 	stepSeq := 0
@@ -177,7 +192,18 @@ func (l *Loop) Run(ctx context.Context, req contract.TaskRequest) (string, error
 
 		call := resp.ToolCalls[0]
 		args := map[string]any{}
-		_ = json.Unmarshal([]byte(call.Arguments), &args)
+		if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil || args == nil {
+			// Malformed model output must never reach the browser or execute an
+			// empty action; feed the failure back into context and bound retries.
+			cb.AppendFailure("INVALID_TOOL_ARGS: " + call.Name)
+			badArgs++
+			if badArgs >= 3 {
+				final = FinishResult(GuardVerdict{Stop: true, Reason: "INVALID_TOOL_ARGS", Action: "circuit_break"}, stepSeq)
+				break
+			}
+			snap, _ = l.Exec.Snapshot(ctx, req.TaskID, req.SessionID)
+			continue
+		}
 		action := parseAction(call.Name, args)
 
 		// PolicyGuard runs before execution so a bad step never touches the browser.
@@ -192,14 +218,22 @@ func (l *Loop) Run(ctx context.Context, req contract.TaskRequest) (string, error
 		next, aerr := l.dispatch(ctx, req, call.Name, args, action)
 		if aerr != nil {
 			var te *contract.ToolError
-			if ok := asToolError(aerr, &te); ok && te.Class == contract.ErrNeedHuman {
-				final = FinishResult(GuardVerdict{Stop: true, Reason: "NEED_HUMAN", Action: "human_takeover"}, stepSeq)
-				break
+			if ok := asToolError(aerr, &te); ok {
+				if te.Class == contract.ErrNeedHuman {
+					final = FinishResult(GuardVerdict{Stop: true, Reason: "NEED_HUMAN", Action: "human_takeover"}, stepSeq)
+					break
+				}
+				if te.Class == contract.ErrNonRetryable {
+					// Protocol/validation errors will never succeed on retry.
+					final = FinishResult(GuardVerdict{Stop: true, Reason: te.Code, Action: "circuit_break"}, stepSeq)
+					break
+				}
 			}
 			cb.AppendFailure(aerr.Error())
 			snap, _ = l.Exec.Snapshot(ctx, req.TaskID, req.SessionID)
 			continue
 		}
+		badArgs = 0
 		if next != nil {
 			snap = next
 		}
@@ -326,9 +360,5 @@ func strArg(args map[string]any, key string) string {
 }
 
 func asToolError(err error, target **contract.ToolError) bool {
-	if e, ok := err.(*contract.ToolError); ok {
-		*target = e
-		return true
-	}
-	return false
+	return errors.As(err, target)
 }

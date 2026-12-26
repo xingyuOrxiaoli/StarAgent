@@ -2,8 +2,10 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/xingyuOrxiaoli/StarAgent/internal/budget"
 	"github.com/xingyuOrxiaoli/StarAgent/internal/contract"
@@ -169,6 +171,111 @@ func TestLoopEmitsSessionRebound(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("expected SESSION_REBOUND event, got %+v", events)
+	}
+}
+
+type countingExecutor struct {
+	stubExecutor
+	acts int
+}
+
+func (e *countingExecutor) Act(ctx context.Context, a contract.Action, taskID, sessionID string) (*contract.PageSnapshot, error) {
+	e.acts++
+	return e.snap, nil
+}
+
+func TestLoopMalformedToolArgsNeverTouchesBrowser(t *testing.T) {
+	snap := executor.BuildSnapshot(executor.RawPage{URL: "https://example.test"}, "t-badargs", "s1")
+	ex := &countingExecutor{stubExecutor: stubExecutor{snap: snap}}
+	ledger := budget.NewLedger(100000, 10)
+	loop := &Loop{
+		Router: model.NewRouter(&stubModel{calls: []model.ToolCall{{
+			ID: "c1", Name: "act", Arguments: `{broken json`,
+		}}}, nil, "remote_only", ledger),
+		Exec:    ex,
+		Ledger:  ledger,
+		Limiter: ratelimit.New(600, 600000, 2),
+	}
+	req := contract.TaskRequest{TaskID: "t-badargs", SessionID: "s1", Instruction: "填写表单", Budget: contract.DefaultBudget()}
+	out, err := loop.Run(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ex.acts != 0 {
+		t.Fatalf("malformed args must never execute an action, got %d", ex.acts)
+	}
+	if !contains(out, "INVALID_TOOL_ARGS") || !contains(out, "3 步") {
+		t.Fatalf("expected bounded INVALID_TOOL_ARGS circuit break, got %q", out)
+	}
+}
+
+func TestLoopNonRetryableToolFailsFast(t *testing.T) {
+	snap := executor.BuildSnapshot(executor.RawPage{URL: "https://example.test"}, "t-unknown", "s1")
+	ledger := budget.NewLedger(100000, 10)
+	loop := &Loop{
+		Router: model.NewRouter(&stubModel{calls: []model.ToolCall{{
+			ID: "c1", Name: "unknown_tool", Arguments: `{}`,
+		}}}, nil, "remote_only", ledger),
+		Exec:    &stubExecutor{snap: snap},
+		Ledger:  ledger,
+		Limiter: ratelimit.New(600, 600000, 2),
+	}
+	start := time.Now()
+	out, err := loop.Run(context.Background(), contract.TaskRequest{
+		TaskID: "t-unknown", SessionID: "s1", Instruction: "调用未知工具", Budget: contract.DefaultBudget(),
+	})
+	if err != nil || !contains(out, "UNKNOWN_TOOL") || !contains(out, "1 步") {
+		t.Fatalf("expected immediate UNKNOWN_TOOL circuit break, got out=%q err=%v", out, err)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("non-retryable error should not burn steps: %v", time.Since(start))
+	}
+}
+
+type slowModel struct{ delay time.Duration }
+
+func (m *slowModel) Name() string  { return "slow" }
+func (m *slowModel) Route() string { return "remote" }
+func (m *slowModel) Chat(ctx context.Context, req model.Request) (model.Response, error) {
+	select {
+	case <-time.After(m.delay):
+		return ResponseWith(model.ToolCall{ID: "c1", Name: "finish", Arguments: `{"result":"late"}`}), nil
+	case <-ctx.Done():
+		return model.Response{}, ctx.Err()
+	}
+}
+
+func TestLoopWallClockIsHardDeadline(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	snap := executor.BuildSnapshot(executor.RawPage{URL: "https://example.test"}, "t-slow", "s1")
+	ledger := budget.NewLedger(100000, 10)
+	loop := &Loop{
+		Router:  model.NewRouter(&slowModel{delay: 5 * time.Second}, nil, "remote_only", ledger),
+		Exec:    &stubExecutor{snap: snap},
+		Ledger:  ledger,
+		Limiter: ratelimit.New(600, 600000, 2),
+		Store:   st,
+	}
+	spec := contract.DefaultBudget()
+	spec.MaxWallClockSec = 1
+	start := time.Now()
+	_, err = loop.Run(context.Background(), contract.TaskRequest{
+		TaskID: "t-slow", SessionID: "s1", Instruction: "慢模型", Budget: spec,
+	})
+	if !errors.Is(err, ErrWallClock) {
+		t.Fatalf("expected ErrWallClock, got %v", err)
+	}
+	if time.Since(start) > 3*time.Second {
+		t.Fatalf("wall-clock deadline not enforced: %v", time.Since(start))
+	}
+	rec, err := st.GetTask("t-slow")
+	if err != nil || rec.Status != contract.TaskFailed {
+		t.Fatalf("timed-out task must be failed, got rec=%+v err=%v", rec, err)
 	}
 }
 
